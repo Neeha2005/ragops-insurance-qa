@@ -6,7 +6,7 @@ A production-style Retrieval-Augmented Generation system that answers questions 
 |---|---|
 | Vector database | Qdrant 1.15, 3-node cluster, 3 shards x replication factor 2 |
 | Embedding model | `BAAI/bge-small-en-v1.5` (384-d, open source, ONNX via FastEmbed) |
-| LLM | Groq API (`llama-3.1-8b-instant` by default), OpenAI-compatible |
+| LLM | Groq API (`openai/gpt-oss-20b` by default), OpenAI-compatible |
 | APIs | FastAPI microservices behind an Nginx load balancer |
 | Orchestration | Docker Compose |
 | Monitoring | Prometheus + Alertmanager + Grafana + cAdvisor |
@@ -108,7 +108,7 @@ Response (abridged):
                "section": "Section 1 - Loss Or Damage", "score": 0.81, "snippet": "…"}],
   "contexts": ["…"],
   "timings_ms": {"embed": 9.1, "qdrant_search": 6.4, "retrieval": 21.0, "llm": 640.2, "total": 668.3},
-  "usage": {"input_tokens": 1450, "output_tokens": 96}, "cost_usd": 0.00008, "model": "llama-3.1-8b-instant"
+  "usage": {"input_tokens": 1450, "output_tokens": 96}, "cost_usd": 0.00014, "model": "openai/gpt-oss-20b"
 }
 ```
 
@@ -172,7 +172,7 @@ python loadtest/plot.py --mode mock && python loadtest/plot.py --mode real
 python scripts/failure_tests.py       # -> results/failure_tests.md
 ```
 
-* The Ragas judge uses Groq (`JUDGE_MODEL`, default `llama-3.3-70b-versatile`). Free-tier rate limits make a full 8-config run slow; `--workers 1` and `EVAL_DELAY` help. You can point `JUDGE_BASE_URL` / `JUDGE_API_KEY` at another OpenAI-compatible provider.
+* The Ragas judge uses Groq (`JUDGE_MODEL`, default `openai/gpt-oss-120b`). Free-tier rate limits make a full 8-config run slow; `--workers 1` and `EVAL_DELAY` help. You can point `JUDGE_BASE_URL` / `JUDGE_API_KEY` at another OpenAI-compatible provider.
 * **Simulated vs real LLM:** `LLM_MODE=mock` replaces Groq with a simulated endpoint (300–900 ms latency, fake tokens). Use it only for infrastructure scaling tests, and report those results separately from real end-to-end numbers, as the assignment requires.
 
 ---

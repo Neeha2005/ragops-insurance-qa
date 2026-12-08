@@ -43,7 +43,7 @@ See [architecture.md](architecture.md) for the diagram and request flows. Summar
 ## 4. Evaluation methodology
 
 * **Dataset:** 50 questions ([eval/questions.jsonl](../eval/questions.jsonl)): 15 simple, 10 complex/conditional, 10 cross-document, 5 exclusions, 5 unanswerable and 5 irrelevant. Each has a reference answer and source pages, checked by hand against the PDFs.
-* **Ragas metrics** on the 40 answerable questions, with an LLM judge (Groq `llama-3.3-70b-versatile`) and bge-small embeddings: Faithfulness, Answer Relevancy, Context Precision (with reference), Context Recall and Answer Correctness.
+* **Ragas metrics** on the 40 answerable questions, with an LLM judge (Groq `openai/gpt-oss-120b`) and bge-small embeddings: Faithfulness, Answer Relevancy, Context Precision (with reference), Context Recall and Answer Correctness.
 * **Retrieval metrics**, deterministic and free: document hit@k, page hit@k and page MRR against the reference sources.
 * **Abstention**, evaluated separately: correct-abstention rate on unanswerable and on irrelevant questions, and false-abstention rate on answerable questions.
 * **Latency** is measured client-side (wall clock) and server-side (per-stage timings in the response and Prometheus histograms).
@@ -59,7 +59,7 @@ Points to discuss once the numbers are in:
 * **Overlap.** It mainly helps when clauses span chunk boundaries (lists of exclusions, depreciation tables), at the cost of more chunks and storage.
 * **Top-k.** Higher k usually raises recall and correctness on cross-document questions, but adds input tokens and LLM latency and can lower faithfulness and precision because of distracting context.
 * **Reranking** should raise precision at the same k, at the cost of extra CPU latency per query in the retrieval service.
-* **Quality vs cost:** compare input tokens and cost per configuration (Groq list price for llama-3.1-8b-instant was used for estimates).
+* **Quality vs cost:** compare input tokens and cost per configuration (Groq list price for openai/gpt-oss-20b was used for estimates).
 * **Abstention:** report correct-abstention on unanswerable and irrelevant questions, false-abstention on answerable ones, and how the threshold (0.55) was chosen.
 
 ## 6. Load testing and scalability
@@ -73,12 +73,12 @@ Points to discuss:
 * Throughput, average and P95 latency, and error rate per replica count.
 * Where the bottleneck is. With the simulated LLM it's usually the CPU-bound **embedding** service, then Qdrant. With the real LLM it's the **external rate limit**: 429s appear and retries add latency.
 * What horizontal scaling improved, and where it stopped helping (shared host CPU, the single Nginx instance, Qdrant).
-* **Groq rate limits:** record the limits shown for your account at <https://console.groq.com/settings/limits> for `llama-3.1-8b-instant` and the judge model (requests/min, tokens/min, requests/day), and how the system behaved when it hit them.
+* **Groq rate limits:** record the limits shown for your account at <https://console.groq.com/settings/limits> for `openai/gpt-oss-20b` and the judge model (requests/min, tokens/min, requests/day), and how the system behaved when it hit them.
 
 | Model | RPM | TPM | RPD | Observed behaviour |
 |---|---|---|---|---|
-| llama-3.1-8b-instant | | | | |
-| llama-3.3-70b-versatile (judge) | | | | |
+| openai/gpt-oss-20b | | | | |
+| openai/gpt-oss-120b (judge) | | | | |
 
 ## 7. Reliability and fault tolerance
 
@@ -99,7 +99,7 @@ Points to discuss:
 * Everything runs on one Docker host, so "horizontal" replicas share the same CPUs. Gains flatten once the host saturates.
 * Nginx and Redis are single instances, and therefore single points of failure. In production they would be replaced by a managed load balancer and Redis Sentinel or a managed cache.
 * OCR quality on scanned PDFs: tables (such as motor depreciation) and stamps are partly garbled.
-* The LLM judge is itself an LLM. Ragas scores have variance and inherit the judge's biases; the 8B generator and 70B judge come from the same model family.
+* The LLM judge is itself an LLM. Ragas scores have variance and inherit the judge's biases; the 20B generator and 120B judge come from the same model family (gpt-oss).
 * Free-tier Groq rate limits cap real end-to-end throughput far below what the infrastructure can serve.
 * 1024-token chunks exceed the embedding model's 512-token window.
 * The similarity-threshold abstention is global, not calibrated per query type.

@@ -143,7 +143,7 @@ def main() -> int:
     ap.add_argument("--threshold", type=float, default=None)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--no-ragas", action="store_true")
-    ap.add_argument("--judge-model", default=os.getenv("JUDGE_MODEL", "llama-3.3-70b-versatile"))
+    ap.add_argument("--judge-model", default=os.getenv("JUDGE_MODEL", "openai/gpt-oss-120b"))
     ap.add_argument("--workers", type=int, default=2, help="parallel Ragas judge workers (keep low for free-tier rate limits)")
     ap.add_argument("--delay", type=float, default=float(os.getenv("EVAL_DELAY", "0.5")), help="seconds between queries")
     ap.add_argument("--out", default=str(ROOT / "results" / "eval"))

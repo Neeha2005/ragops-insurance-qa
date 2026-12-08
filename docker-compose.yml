@@ -111,9 +111,11 @@ services:
       <<: *common-env
       LLM_MODE: ${LLM_MODE:-groq}
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.groq.com/openai/v1}
-      LLM_MODEL: ${LLM_MODEL:-llama-3.1-8b-instant}
-      LLM_PRICE_INPUT_PER_M: ${LLM_PRICE_INPUT_PER_M:-0.05}
-      LLM_PRICE_OUTPUT_PER_M: ${LLM_PRICE_OUTPUT_PER_M:-0.08}
+      LLM_MODEL: ${LLM_MODEL:-openai/gpt-oss-20b}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-low}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-1024}
+      LLM_PRICE_INPUT_PER_M: ${LLM_PRICE_INPUT_PER_M:-0.075}
+      LLM_PRICE_OUTPUT_PER_M: ${LLM_PRICE_OUTPUT_PER_M:-0.30}
       LLM_TIMEOUT: ${LLM_TIMEOUT:-30}
       LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-3}
     secrets: [groq_api_key]
@@ -146,7 +148,13 @@ services:
     image: nginx:1.29-alpine
     volumes: [./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro]
     ports: ["${API_PORT:-8080}:80"]
-    depends_on: [gateway, embedding, retrieval, generation]
+    # Start after the replicas are healthy and restart whenever they are
+    # recreated, so nginx never routes to stale container IPs.
+    depends_on:
+      embedding: { condition: service_healthy, restart: true }
+      retrieval: { condition: service_healthy, restart: true }
+      generation: { condition: service_healthy, restart: true }
+      gateway: { condition: service_healthy, restart: true }
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1/lb/health"]
       interval: 10s
@@ -186,7 +194,7 @@ services:
       resources: { limits: { cpus: "1", memory: 1G } }
     depends_on:
       ingestion-api: { condition: service_started }
-      lb: { condition: service_started }
+      lb: { condition: service_healthy, restart: true }
       qdrant1: { condition: service_healthy }
 
   # One-shot: download the dataset snapshot if missing and enqueue it.

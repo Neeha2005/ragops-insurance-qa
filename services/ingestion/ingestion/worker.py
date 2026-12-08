@@ -52,11 +52,14 @@ def _stop(*_):
     _running = False
 
 
-@retry(stop=stop_after_attempt(4), wait=wait_exponential(multiplier=0.5, max=5), retry=retry_if_exception_type(httpx.HTTPError), reraise=True)
+@retry(stop=stop_after_attempt(8), wait=wait_exponential(multiplier=0.5, max=10), retry=retry_if_exception_type(httpx.HTTPError), reraise=True)
 def embed_batch(http: httpx.Client, texts: list[str]) -> list[list[float]]:
     r = http.post(f"{EMBEDDING_URL}/embed", json={"texts": texts, "kind": "passage"}, headers={"X-Request-ID": request_id_var.get()})
     r.raise_for_status()
-    return r.json()["vectors"]
+    data = r.json()
+    if "vectors" not in data:  # wrong upstream answered: treat as transient
+        raise httpx.HTTPError(f"unexpected embedding response: {str(data)[:120]}")
+    return data["vectors"]
 
 
 def sha256_file(path: str) -> str:
@@ -148,6 +151,15 @@ def main() -> None:
     pool = QdrantPool(timeout=30)
     http = httpx.Client(timeout=httpx.Timeout(60, connect=3))
     log.info("worker started", extra={"embedding_url": EMBEDDING_URL, "qdrant": pool.urls})
+    # Don't take jobs until the embedding service answers through the LB.
+    for _ in range(60):
+        try:
+            if http.get(f"{EMBEDDING_URL}/health", timeout=3).json().get("service") == "embedding":
+                break
+        except Exception:  # noqa: BLE001
+            pass
+        log.info("waiting for embedding service")
+        time.sleep(2)
     while _running:
         try:
             QUEUE_DEPTH.set(r.llen(jobs.QUEUE))

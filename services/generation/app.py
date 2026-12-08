@@ -29,13 +29,16 @@ log = setup_logging(SERVICE)
 
 LLM_MODE = os.getenv("LLM_MODE", "groq")  # groq | mock
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
-LLM_MODEL = os.getenv("LLM_MODEL", "llama-3.1-8b-instant")
+LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-20b")
+# gpt-oss models are reasoning models: keep reasoning short so it does not eat the token budget
+LLM_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "low")
 LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "30"))
 LLM_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "3"))
-LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "512"))
-# USD per 1M tokens (input, output). Groq list price for llama-3.1-8b-instant by default.
-PRICE_IN = float(os.getenv("LLM_PRICE_INPUT_PER_M", "0.05"))
-PRICE_OUT = float(os.getenv("LLM_PRICE_OUTPUT_PER_M", "0.08"))
+LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "1024"))
+# USD per 1M tokens (input, output) used for the cost estimate. Defaults are
+# Groq's list price for openai/gpt-oss-20b; check https://console.groq.com/docs/models
+PRICE_IN = float(os.getenv("LLM_PRICE_INPUT_PER_M", "0.075"))
+PRICE_OUT = float(os.getenv("LLM_PRICE_OUTPUT_PER_M", "0.30"))
 MOCK_LATENCY_MS = (int(os.getenv("MOCK_LATENCY_MIN_MS", "300")), int(os.getenv("MOCK_LATENCY_MAX_MS", "900")))
 ABSTAIN_TOKEN = "INSUFFICIENT_CONTEXT"
 
@@ -121,6 +124,8 @@ async def _call_groq(messages, model: str, temperature: float) -> tuple[str, dic
     """
     headers = {"Authorization": f"Bearer {_api_key()}", "Content-Type": "application/json"}
     payload = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": LLM_MAX_TOKENS}
+    if "gpt-oss" in model and LLM_REASONING_EFFORT:
+        payload["reasoning_effort"] = LLM_REASONING_EFFORT
     err = "unknown"
     for attempt in range(1, LLM_MAX_RETRIES + 1):
         delay = min(0.5 * 2 ** (attempt - 1), 8.0)
@@ -133,11 +138,11 @@ async def _call_groq(messages, model: str, temperature: float) -> tuple[str, dic
                 data = r.json()
                 usage = data.get("usage", {})
                 LLM_CALLS.labels(model, "ok").inc()
-                return data["choices"][0]["message"]["content"].strip(), {
+                return (data["choices"][0]["message"].get("content") or "").strip(), {
                     "input_tokens": int(usage.get("prompt_tokens", 0)),
                     "output_tokens": int(usage.get("completion_tokens", 0)),
                 }, attempt
-            err = f"HTTP {r.status_code}"
+            err = f"HTTP {r.status_code}: {r.text[:300]}"  # provider error body (no secrets in it)
             retryable = r.status_code == 429 or r.status_code >= 500
             ra = r.headers.get("retry-after")
             if ra:
