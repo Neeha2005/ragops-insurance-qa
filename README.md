@@ -46,7 +46,7 @@ cp .env.example .env          # Windows PowerShell: Copy-Item .env.example .env
 docker compose up --build -d
 ```
 
-The first build takes a few minutes because it downloads the models. On startup the one-shot `ingest-bootstrap` container downloads the five policy PDFs listed in [`data/dataset.json`](data/dataset.json) into `data/raw/` and queues them for indexing. OCR of the scanned PDFs takes about 1–3 minutes. Progress:
+The first build downloads roughly 300 MB for the single application image (Python packages, the ~70 MB embedding model, Tesseract) plus about 500 MB of infrastructure images (Grafana, Prometheus, Qdrant, Loki, ...). On a slow connection, build with `COMPOSE_PARALLEL_LIMIT=1`. On startup the one-shot `ingest-bootstrap` container downloads the five policy PDFs listed in [`data/dataset.json`](data/dataset.json) into `data/raw/` and queues them for indexing. OCR of the scanned PDFs takes about 1–3 minutes. Progress:
 
 ```bash
 curl localhost:8001/jobs                    # ingestion job status
@@ -61,7 +61,7 @@ If the download is blocked on your network, run `python scripts/download_dataset
 | <http://localhost:8001/docs> | Ingestion API |
 | <http://localhost:3000> | Grafana (dashboard “RAGOps – Insurance QA Overview”; anonymous view, admin login from `.env`) |
 | <http://localhost:9090> | Prometheus (targets, alert rules) |
-| <http://localhost:9093> | Alertmanager |
+| <http://localhost:9093> | Alertmanager (optional: `docker compose --profile alerting up -d alertmanager`) |
 | <http://localhost:6333/dashboard> | Qdrant UI |
 
 ### Live Grafana URL
@@ -190,7 +190,7 @@ python scripts/failure_tests.py       # -> results/failure_tests.md
 ## 6. Bonus features implemented
 
 - Redis caching of embeddings, retrieval results and (optionally) answers
-- Cross-encoder reranking (`rerank: true`, `Xenova/ms-marco-MiniLM-L-6-v2`)
+- Cross-encoder reranking (`rerank: true`, `Xenova/ms-marco-MiniLM-L-6-v2`, served by the embedding service; downloaded on first use into a shared volume, or baked in with `PRELOAD_RERANKER=1`)
 - Asynchronous ingestion through a Redis work queue with competing workers
 - Document versioning and incremental indexing (hash dedup, deterministic ids, old version removed after the new one is written)
 - CI/CD ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): unit tests, compose validation, and a full-stack retrieval and abstention evaluation with a **quality regression gate** ([`eval/check_regression.py`](eval/check_regression.py)). It can optionally run the full Ragas evaluation with a `GROQ_API_KEY` repository secret.
@@ -199,8 +199,10 @@ python scripts/failure_tests.py       # -> results/failure_tests.md
 
 ```
 common/ragcommon/        shared logging, metrics, retrying HTTP client, Qdrant failover pool
-services/embedding/      embedding service
-services/retrieval/      retrieval service (+ cache, reranker)
+Dockerfile               ONE image for all Python services (built once, CPU-only ONNX, no torch)
+requirements.txt         shared dependency set
+services/embedding/      embedding + reranking service
+services/retrieval/      retrieval service (+ cache)
 services/generation/     LLM generation service (Groq / mock)
 services/gateway/        public API, orchestration, abstention, backpressure
 services/ingestion/      ingestion API, workers, parsing/OCR, chunking, bootstrap

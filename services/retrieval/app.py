@@ -32,7 +32,6 @@ DEFAULT_TOP_K = int(os.getenv("TOP_K", "5"))
 CACHE_TTL = int(os.getenv("CACHE_TTL_SECONDS", "3600"))
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 CACHE_ENABLED = os.getenv("CACHE_ENABLED", "true").lower() == "true"
-RERANK_MODEL = os.getenv("RERANK_MODEL", "Xenova/ms-marco-MiniLM-L-6-v2")
 RERANK_CANDIDATES = int(os.getenv("RERANK_CANDIDATES", "20"))
 
 state: dict = {}
@@ -43,7 +42,6 @@ async def lifespan(_: FastAPI):
     state["embed"] = ServiceClient(EMBEDDING_URL, timeout=float(os.getenv("EMBED_TIMEOUT", "10")))
     state["qdrant"] = QdrantPool()
     state["redis"] = aioredis.from_url(REDIS_URL, socket_timeout=0.5, socket_connect_timeout=0.5) if CACHE_ENABLED else None
-    state["reranker"] = None
     yield
     await state["embed"].aclose()
 
@@ -98,14 +96,6 @@ async def _cache_set(key: str, value) -> None:
         await r.set(key, json.dumps(value), ex=CACHE_TTL)
     except Exception:
         pass
-
-
-def _get_reranker():
-    if state["reranker"] is None:
-        from fastembed.rerank.cross_encoder import TextCrossEncoder
-
-        state["reranker"] = TextCrossEncoder(model_name=RERANK_MODEL, cache_dir=os.getenv("FASTEMBED_CACHE_PATH", "/models"))
-    return state["reranker"]
 
 
 @app.post("/retrieve", response_model=RetrieveResponse)
@@ -168,17 +158,20 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         for p in res
     ]
 
-    # 3) optional reranking
+    # 3) optional cross-encoder reranking (runs in the embedding service)
     if req.rerank and chunks:
         t = time.perf_counter()
-        reranker = await run_in_threadpool(_get_reranker)
-        scores = await run_in_threadpool(lambda: list(reranker.rerank(req.query, [c.text for c in chunks])))
-        # keep the dense similarity as `score` (used for abstention); order by cross-encoder
-        order = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
-        chunks = [chunks[i] for i in order[: req.top_k]]
-        rs = time.perf_counter() - t
-        STAGE_LATENCY.labels("rerank").observe(rs)
-        timings["rerank"] = rs * 1000
+        try:
+            rr = await state["embed"].post_json("/rerank", {"query": req.query, "documents": [c.text for c in chunks]})
+            scores = rr["scores"]
+            # keep the dense similarity as `score` (used for abstention); order by cross-encoder
+            order = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
+            chunks = [chunks[i] for i in order[: req.top_k]]
+        except Exception as e:  # degrade gracefully to dense ranking
+            ERRORS.labels(SERVICE, "rerank_failed").inc()
+            log.warning("rerank failed, using dense order", extra={"error": str(e)[:200]})
+            chunks = chunks[: req.top_k]
+        timings["rerank"] = (time.perf_counter() - t) * 1000
 
     total = time.perf_counter() - t0
     STAGE_LATENCY.labels("retrieval_total").observe(total)

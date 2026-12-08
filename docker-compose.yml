@@ -60,23 +60,35 @@ services:
     depends_on: [qdrant1]
 
   # ------------------------------------------------------- online pipeline
+  # All Python services run the same image (built once from ./Dockerfile);
+  # only the command differs.
   embedding:
     <<: *svc
-    build: { context: ., dockerfile: services/embedding/Dockerfile, args: { BASE_IMAGE: "${BASE_IMAGE:-python:3.11-slim}", PRELOAD_MODEL: "${PRELOAD_MODELS:-1}" } }
-    image: ragops/embedding:latest
+    build:
+      context: .
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-python:3.11-slim}
+        PRELOAD_MODEL: ${PRELOAD_MODELS:-1}
+        PRELOAD_RERANKER: ${PRELOAD_RERANKER:-0}
+        INSTALL_OCR: ${INSTALL_OCR:-1}
+    image: ragops/app:latest
+    pull_policy: build
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--app-dir", "/app/services/embedding"]
     environment:
       <<: *common-env
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
       EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-fastembed}
       EMBED_THREADS: ${EMBED_THREADS:-2}
+    volumes: [rerank_cache:/rerank-cache]
     deploy:
       replicas: ${EMBEDDING_REPLICAS:-2}
       resources: { limits: { cpus: "2", memory: 1500M } }
 
   retrieval:
     <<: *svc
-    build: { context: ., dockerfile: services/retrieval/Dockerfile, args: { BASE_IMAGE: "${BASE_IMAGE:-python:3.11-slim}", PRELOAD_MODEL: "${PRELOAD_MODELS:-1}" } }
-    image: ragops/retrieval:latest
+    image: ragops/app:latest
+    pull_policy: never  # built by the embedding service
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--app-dir", "/app/services/retrieval"]
     environment:
       <<: *common-env
       EMBEDDING_URL: http://lb/embedding
@@ -84,15 +96,17 @@ services:
       CACHE_ENABLED: ${CACHE_ENABLED:-true}
     deploy:
       replicas: ${RETRIEVAL_REPLICAS:-2}
-      resources: { limits: { cpus: "1", memory: 1G } }
+      resources: { limits: { cpus: "1", memory: 512M } }
     depends_on:
+      embedding: { condition: service_started }
       redis: { condition: service_healthy }
       qdrant1: { condition: service_healthy }
 
   generation:
     <<: *svc
-    build: { context: ., dockerfile: services/generation/Dockerfile, args: { BASE_IMAGE: "${BASE_IMAGE:-python:3.11-slim}" } }
-    image: ragops/generation:latest
+    image: ragops/app:latest
+    pull_policy: never  # built by the embedding service
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--app-dir", "/app/services/generation"]
     environment:
       <<: *common-env
       LLM_MODE: ${LLM_MODE:-groq}
@@ -105,12 +119,15 @@ services:
     secrets: [groq_api_key]
     deploy:
       replicas: ${GENERATION_REPLICAS:-2}
-      resources: { limits: { cpus: "0.5", memory: 256M } }
+      resources: { limits: { cpus: "0.5", memory: 384M } }
+    depends_on:
+      embedding: { condition: service_started }
 
   gateway:
     <<: *svc
-    build: { context: ., dockerfile: services/gateway/Dockerfile, args: { BASE_IMAGE: "${BASE_IMAGE:-python:3.11-slim}" } }
-    image: ragops/gateway:latest
+    image: ragops/app:latest
+    pull_policy: never  # built by the embedding service
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--app-dir", "/app/services/gateway"]
     environment:
       <<: *common-env
       RETRIEVAL_URL: http://lb/retrieval
@@ -120,7 +137,9 @@ services:
       ANSWER_CACHE_ENABLED: ${ANSWER_CACHE_ENABLED:-false}
     deploy:
       replicas: ${GATEWAY_REPLICAS:-2}
-      resources: { limits: { cpus: "0.5", memory: 256M } }
+      resources: { limits: { cpus: "0.5", memory: 384M } }
+    depends_on:
+      embedding: { condition: service_started }
 
   lb:
     <<: *svc
@@ -137,9 +156,9 @@ services:
   # ------------------------------------------------------ offline pipeline
   ingestion-api:
     <<: *svc
-    build: { context: ., dockerfile: services/ingestion/Dockerfile, args: { BASE_IMAGE: "${BASE_IMAGE:-python:3.11-slim}", PRELOAD_MODEL: "${PRELOAD_MODELS:-1}", INSTALL_OCR: "${INSTALL_OCR:-1}" } }
-    image: ragops/ingestion:latest
-    command: ["uvicorn", "ingestion.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    image: ragops/app:latest
+    pull_policy: never  # built by the embedding service
+    command: ["uvicorn", "ingestion.api:app", "--host", "0.0.0.0", "--port", "8000", "--app-dir", "/app/services/ingestion"]
     environment:
       <<: *common-env
       CHUNK_SIZE: ${CHUNK_SIZE:-512}
@@ -147,15 +166,20 @@ services:
     volumes: [./data/raw:/data/raw:ro, uploads:/data/uploads]
     ports: ["${INGEST_PORT:-8001}:8000"]
     depends_on:
+      embedding: { condition: service_started }
       redis: { condition: service_healthy }
 
   ingestion-worker:
     <<: *svc
-    image: ragops/ingestion:latest
+    image: ragops/app:latest
+    pull_policy: never
+    working_dir: /app/services/ingestion
     command: ["python", "-m", "ingestion.worker"]
     environment:
       <<: *common-env
       EMBEDDING_URL: http://lb/embedding
+      HEALTH_PORT: "9100"
+      HEALTH_PATH: /metrics
     volumes: [./data/raw:/data/raw:ro, uploads:/data/uploads:ro]
     deploy:
       replicas: ${INGEST_WORKERS:-2}
@@ -167,8 +191,10 @@ services:
 
   # One-shot: download the dataset snapshot if missing and enqueue it.
   ingest-bootstrap:
-    image: ragops/ingestion:latest
+    image: ragops/app:latest
+    pull_policy: never
     restart: "no"
+    working_dir: /app/services/ingestion
     command: ["python", "-m", "ingestion.bootstrap"]
     environment:
       <<: *common-env
@@ -191,8 +217,11 @@ services:
       - prometheus_data:/prometheus
     ports: ["9090:9090"]
 
+  # Optional (alerts are evaluated by Prometheus and shown in Prometheus/Grafana
+  # without it):  docker compose --profile alerting up -d alertmanager
   alertmanager:
     <<: *svc
+    profiles: [alerting]
     image: prom/alertmanager:v0.28.0
     volumes: [./infra/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro]
     ports: ["9093:9093"]
@@ -261,6 +290,7 @@ networks:
 
 volumes:
   uploads: {}
+  rerank_cache: {}
   redis_data: {}
   qdrant1_data: {}
   qdrant2_data: {}

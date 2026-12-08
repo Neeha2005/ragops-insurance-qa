@@ -70,6 +70,12 @@ def main() -> int:
         for c in {coll(CONFIGS[n]): CONFIGS[n] for n in names}.items():
             index(c[0], c[1]["chunk"], c[1]["overlap"])
 
+    if any(CONFIGS[n]["rerank"] for n in names):
+        # first rerank call downloads the cross-encoder (~80 MB) into a shared volume; warm every replica
+        print("warming up reranker (first time downloads ~80 MB)...")
+        for _ in range(8):
+            httpx.post("http://localhost:8080/embedding/rerank", json={"query": "warm up", "documents": ["a", "b"]}, timeout=600)
+
     for n in names:
         c = CONFIGS[n]
         cmd = [sys.executable, str(ROOT / "eval" / "run_eval.py"), "--name", n, "--collection", coll(c), "--top-k", str(c["k"]), "--workers", args.workers]

@@ -103,6 +103,35 @@ def embed(req: EmbedRequest) -> EmbedResponse:
     return EmbedResponse(vectors=vectors, model=MODEL_NAME, dim=embedder.dim)
 
 
+RERANK_MODEL = os.getenv("RERANK_MODEL", "Xenova/ms-marco-MiniLM-L-6-v2")
+_reranker = None
+
+
+class RerankRequest(BaseModel):
+    query: str
+    documents: list[str] = Field(..., min_length=1, max_length=100)
+
+
+@app.post("/rerank")
+def rerank(req: RerankRequest) -> dict:
+    """Cross-encoder relevance scores (one per document). The model is loaded
+    on first use (downloaded if it was not baked into the image)."""
+    global _reranker
+    start = time.perf_counter()
+    if BACKEND == "hash":
+        q = set(req.query.lower().split())
+        scores = [len(q & set(d.lower().split())) / (len(q) or 1) for d in req.documents]
+    else:
+        if _reranker is None:
+            from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+            _reranker = TextCrossEncoder(model_name=RERANK_MODEL, cache_dir=os.getenv("RERANK_CACHE_PATH", "/rerank-cache"))
+            log.info("reranker loaded", extra={"model": RERANK_MODEL})
+        scores = [float(x) for x in _reranker.rerank(req.query, req.documents)]
+    STAGE_LATENCY.labels("rerank").observe(time.perf_counter() - start)
+    return {"scores": scores, "model": RERANK_MODEL}
+
+
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok", "service": SERVICE, "model": MODEL_NAME, "dim": embedder.dim, "replica": os.getenv("HOSTNAME")}

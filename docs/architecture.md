@@ -13,14 +13,14 @@ flowchart LR
     U((Client)) --> LB[Nginx load balancer :8080<br/>least_conn, DNS re-resolve,<br/>next_upstream on failure]
     LB --> GW[gateway x N<br/>backpressure, abstention,<br/>answer cache]
     GW --> LB
-    LB --> RET[retrieval x N<br/>query embedding cache,<br/>optional reranker]
+    LB --> RET[retrieval x N<br/>query embedding cache,<br/>optional rerank step]
     LB --> GEN[generation x N<br/>prompt + citations,<br/>bounded retries, cost]
     GEN -- HTTPS --> LLM[[Groq LLM API<br/>or simulated endpoint]]
   end
 
   W1 & W2 -- /embedding --> LB
   RET -- /embedding --> LB
-  LB --> EMB[embedding x N<br/>bge-small-en-v1.5 ONNX]
+  LB --> EMB[embedding x N<br/>bge-small-en-v1.5 ONNX<br/>+ cross-encoder rerank]
 
   subgraph Qdrant["Qdrant cluster (3 shards x replication 2)"]
     Q1[(qdrant1)] --- Q2[(qdrant2)] --- Q3[(qdrant3)]
@@ -44,7 +44,7 @@ flowchart LR
 
 1. `POST /query` hits Nginx, which picks the least-loaded **gateway** replica and attaches an `X-Request-ID`.
 2. The gateway acquires a concurrency slot (`MAX_INFLIGHT`); if none frees within 2 s it returns **503 + Retry-After** (backpressure).
-3. Gateway → `/retrieval/retrieve` (through Nginx). Retrieval embeds the query via `/embedding/embed` (Redis-cached), searches Qdrant (fails over across the 3 peers) and optionally reranks with a cross-encoder.
+3. Gateway → `/retrieval/retrieve` (through Nginx). Retrieval embeds the query via `/embedding/embed` (Redis-cached), searches Qdrant (fails over across the 3 peers) and optionally reranks the candidates with a cross-encoder hosted in the embedding service (falls back to dense order if reranking fails).
 4. Chunks below the similarity threshold (`ABSTAIN_SCORE_THRESHOLD`, default 0.55) are discarded. If nothing is left, the gateway **abstains** without calling the LLM.
 5. Otherwise gateway → `/generation/generate`. Generation builds a numbered-context prompt that requires `[n]` citations and the literal `INSUFFICIENT_CONTEXT` when the context is not enough; it calls Groq with bounded retries (3 attempts, exponential backoff, honours `Retry-After`).
 6. The response carries the answer, cited sources (document, page, section, score), per-stage timings, token usage and estimated cost.

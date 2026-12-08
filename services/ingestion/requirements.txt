@@ -1,6 +1,0 @@
-pymupdf>=1.24
-pytesseract>=0.3.10
-pillow>=10.0
-tokenizers>=0.19
-redis>=5.0
-python-multipart>=0.0.9
