@@ -1,0 +1,12 @@
+{
+  "name": "UBL Insurers Policy Wordings",
+  "source": "https://ublinsurers.com/media/policy-wordings",
+  "snapshot_date": "2026-12-08",
+  "documents": [
+    {"file": "Motor-Insurance-Policy-Wording.pdf", "title": "Motor (Private Car) Insurance Policy", "url": "https://ublinsurers.com/media/policy-wordings/Motor-Insurance-Policy-Wording.pdf", "pages": 3, "text_layer": false},
+    {"file": "Home-Insurance-Policy-Wording.pdf", "title": "Home Insurance Policy", "url": "https://ublinsurers.com/media/policy-wordings/Home-Insurance-Policy-Wording.pdf", "pages": 14, "text_layer": false},
+    {"file": "Personal-Accident-Insurance-Policy-Wording.pdf", "title": "Personal Accident (24/7 Muhafiz) Insurance Policy", "url": "https://ublinsurers.com/media/policy-wordings/Personal-Accident-Insurance-Policy-Wording.pdf", "pages": 3, "text_layer": false},
+    {"file": "Domestic-Air-Travel-Policy-Wording.pdf", "title": "Domestic Air Travel Insurance Policy", "url": "https://ublinsurers.com/media/policy-wordings/Domestic-Air-Travel-Policy-Wording.pdf", "pages": 19, "text_layer": true},
+    {"file": "Policy-Wording-ScheduleEx.-Countries.pdf", "title": "International Air Travel Insurance Policy", "url": "https://ublinsurers.com/media/policy-wordings/Policy-Wording-ScheduleEx.-Countries.pdf", "pages": 23, "text_layer": true}
+  ]
+}

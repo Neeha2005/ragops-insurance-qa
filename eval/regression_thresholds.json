@@ -1,0 +1,7 @@
+{
+  "_comment": "CI quality gate (retrieval + abstention, no LLM cost). Tune after the first real run.",
+  "retrieval.doc_hit_rate": 0.80,
+  "retrieval.page_hit_rate": 0.55,
+  "abstention.correct_abstention_irrelevant": 0.80,
+  "max_errors": 0
+}

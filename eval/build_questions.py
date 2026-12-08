@@ -1,0 +1,117 @@
+"""Source of truth for the evaluation set -> writes eval/questions.jsonl.
+Reference answers were written from the policy PDFs; page numbers refer to
+the PDF page. Doc keys: motor, home, pa, domestic, international."""
+import json, pathlib
+
+D = {"motor": "Motor-Insurance-Policy-Wording.pdf", "home": "Home-Insurance-Policy-Wording.pdf",
+     "pa": "Personal-Accident-Insurance-Policy-Wording.pdf", "domestic": "Domestic-Air-Travel-Policy-Wording.pdf",
+     "international": "Policy-Wording-ScheduleEx.-Countries.pdf"}
+
+Q = [
+# ---------------- simple factual (15)
+("simple", "What risks are covered under the motor insurance policy?",
+ "Section I covers loss of or damage to the motor car and its accessories caused by (a) accidental external means, (b) fire, external explosion, self-ignition, lightning or frost, (c) burglary, house-breaking or theft, (d) malicious act, (e) riot and strike, (f) flood, hail, wind, hurricane, cyclone, tornado or typhoon, (g) earthquake, volcanic eruption or other convulsion of nature, and (h) damage in transit by air, road, rail, inland waterway, lift or elevator. Section II covers legal liability to third parties for death/bodily injury and damage to third-party property, and Section III pays reasonable medical expenses up to Rs. 700 per accident.",
+ [("motor", 1)]),
+("simple", "Up to what amount will the motor policy pay for protection and removal of a disabled car to the nearest repairer?",
+ "The company bears the reasonable cost of protection, removal to the nearest repairers and redelivery, but not exceeding Rs. 500 in respect of any one accident.", [("motor", 1)]),
+("simple", "What is the limit for medical expenses under Section III of the motor policy?",
+ "Reasonable medical expenses not exceeding Rs. 700 per accident, for bodily injury to the insured or any occupant of the car resulting directly from an accident to the motor car.", [("motor", 1)]),
+("simple", "Can the insured authorise repairs to the car without the insurer's prior approval under the motor policy?",
+ "Yes, but only if the estimated cost of repair does not exceed Rs. 500, the company is furnished forthwith with a detailed estimate, and the insured gives every assistance to show the repair is necessary and the charge reasonable.", [("motor", 1)]),
+("simple", "What depreciation rates apply to replacement parts under the motor policy?",
+ "Depreciation is charged from the year of manufacture: 0-6 months 5%, 7-12 months 10%, 13-24 months 20%, then increasing with age, 49-60 months 50% and older than 60 months 60%. It applies to all replacements including glass and plastic items.", [("motor", 3)]),
+("simple", "What is the maximum duration of a covered trip under the domestic air travel policy?",
+ "A covered trip must not exceed 7 days (period of cover up to a maximum of 7 consecutive days within Pakistan).", [("domestic", 1), ("domestic", 2)]),
+("simple", "What is the maximum age of an insured person under the domestic air travel policy?",
+ "The maximum insured age is 65 years.", [("domestic", 3), ("domestic", 10)]),
+("simple", "What is the geographical coverage of the domestic air travel policy?",
+ "Pakistan, except the insured's city of residence.", [("domestic", 2)]),
+("simple", "How much does the domestic air travel policy pay for loss of a CNIC or driving licence?",
+ "It compensates loss of the CNIC and/or driving licence only if forcibly snatched while on a trip, up to PKR 1,000.", [("domestic", 9)]),
+("simple", "What is the maximum trip duration under the international air travel policy?",
+ "Up to a maximum of 62 or 92 consecutive days abroad, depending on the purchased programme.", [("international", 1), ("international", 2)]),
+("simple", "What is the maximum insured age for international travel insurance?",
+ "The maximum insured age is 85 years (but for coronavirus/COVID-19 coverage the age limit is 65 years).", [("international", 1), ("international", 19)]),
+("simple", "What is the limit for loss of passport expenses under the international travel policy?",
+ "The company pays the expenses of obtaining a new passport or equivalent consular document, up to a maximum of USD 300.", [("international", 6)]),
+("simple", "How long must a departure be delayed before the international travel policy pays, and how much does it pay?",
+ "The departure must be delayed by at least 8 hours due to strike/industrial action, adverse weather, mechanical breakdown or structural defect of the carrier; additional transport, hotel and maintenance expenses are paid on original invoices up to USD 500.", [("international", 4)]),
+("simple", "Within how many days must an accident be notified under the personal accident policy?",
+ "Written notice must be given to the company within fourteen days of the occurrence of the accident (or within one calendar month for loss of sight or amputation occurring more than fourteen days after the accident).", [("pa", 2)]),
+("simple", "What deductible applies to earthquake losses under the home (fire) policy?",
+ "Each and every loss caused by earthquake (other than fire so caused) is subject to a deductible of Rs. 15,000.", [("home", 13)]),
+# ---------------- complex / conditional (10)
+("complex", "Does motor insurance cover damage caused by flooding?",
+ "Yes. Section I covers loss or damage to the motor car and its accessories caused by flood, hail, wind, hurricane, cyclone, tornado or typhoon. Cover remains subject to the general exceptions (e.g. outside the geographical area, use not in accordance with the limitations as to use, unlicensed driver) and to the market value and depreciation clauses.", [("motor", 1), ("motor", 2), ("motor", 3)]),
+("complex", "Does home insurance cover theft? What conditions apply?",
+ "Yes, through the Burglary and House Breaking Endorsement: theft from the premises following actual forcible and violent entry, or by persons feloniously concealed on the premises (other than employees), and damage caused by such theft. Payment is at market value or net repair cost, with damage to the premises limited to 5% of the total sum insured. It does not cover theft by the insured's family, staff, domestic servants or persons lawfully on the premises; losses linked to natural catastrophes, war, riot etc.; money, valuables and documents unless specified; or losses while the premises are unoccupied for more than 30 consecutive days without the company's consent.", [("home", 12)]),
+("complex", "Is damage to tyres and the battery covered under the motor policy?",
+ "Only if the motor car is damaged at the same time; in that case the company's liability is limited to 50% of the cost of replacement. Otherwise tyre and battery damage is excluded.", [("motor", 1)]),
+("complex", "What happens to a motor claim if the sum insured stated in the schedule is lower than the car's market value?",
+ "Under the market value clause the insured is treated as under-insured: the company's liability for the loss or damage is reduced in the same proportion that the insured's estimate of value bears to the full market value (including customs duty and sales tax) at the time of loss. Depreciation is still applied.", [("motor", 3)]),
+("complex", "Under what circumstances does the international travel policy reimburse trip cancellation, and up to what amount?",
+ "It reimburses irrecoverable deposits and advance payments for travel/accommodation up to USD 500 if the trip is necessarily cancelled or curtailed due to death, injury or illness of the insured, an immediate relative or a travel/business companion; the insured or companion being quarantined, called for jury/witness service, made redundant, called for emergency duty, or required at home after burglary or major damage; cancellation of scheduled transport due to strike, accident, hijack, terrorism, weather, etc. (if announced after booking); or major damage to the booked accommodation. Exclusions include pregnancy complications within 2 months of the due date and circumstances known at booking.", [("international", 4), ("international", 5)]),
+("complex", "If an insured is hospitalised abroad, when will the international policy pay for a family member to travel to them?",
+ "If the insured is hospitalised for more than seven days and was travelling alone, the company pays an economy air ticket (or 1st class rail ticket) for one immediate family member or appointed person from the same country of residence, plus accommodation up to USD 100 per day for a maximum of 10 days.", [("international", 5)]),
+("complex", "When does the domestic air travel policy pay for flight cancellation or delay?",
+ "It pays reasonable additional expenses (meals and lodging, with receipts) if the trip is cancelled and/or delayed for 2 hours from the scheduled time due to inclement weather, a strike by the common carrier's employees, or equipment failure, up to the sum covered in the schedule. It excludes hazards made public before booking, government orders, pre-announced strikes and withdrawal of the carrier from service by authorities.", [("domestic", 7)]),
+("complex", "Under what conditions is loss of checked-in baggage covered by the domestic air travel policy?",
+ "Only total loss of checked-in baggage by a common carrier (airline) is covered, at market value up to the scheduled limit less the deductible; the insurer is secondary to the carrier. A Property Irregularity Report and a carrier statement of compensation are required, items over PKR 10,000 need proof of ownership, and partial loss, damage, money, valuables, documents and certain items are excluded.", [("domestic", 8)]),
+("complex", "Does the international travel policy cover COVID-19 and what conditions apply?",
+ "Yes, necessary hospital medical expenses for COVID-19 contracted during the trip are covered up to the limit in the benefits table; the cover is included within (not in addition to) the sum insured (limited to USD 2,500 unless extra premium is paid for higher limits). Conditions: age limit 65, a negative test within 96 hours (72 hours in one clause) before departure from Pakistan, no cover if infected in Pakistan, follow-up treatment only if a follow-up test is positive, and claims are settled on pay & claim basis in PKR.", [("international", 2), ("international", 3), ("international", 21)]),
+("complex", "Are the insured's parents covered under the personal accident policy when they travel abroad?",
+ "Yes, under the Free Voyage benefit, parents travelling abroad are covered for accidental death and permanent disability only, up to the insured's sum insured, provided they are within the maximum age of 60 and the company receives written information a week in advance with destination and flight details. Cover applies from aircraft take-off until it lands.", [("pa", 1)]),
+# ---------------- cross-document (10)
+("cross", "What is the difference between domestic and international travel insurance coverage?",
+ "Domestic air travel cover applies within Pakistan (excluding the city of residence) for trips up to 7 days and insured persons up to age 65; benefits include accidental death/disablement, emergency accidental medical hospitalisation, flight cancellation/delay (2 hours), total loss of checked-in baggage, loss of CNIC/driving licence (PKR 1,000) and laptop snatching. International cover applies outside Pakistan for 62 or 92 days and ages up to 85, and adds illness and hospitalisation abroad (including COVID-19), emergency dental care, medical evacuation and repatriation, trip cancellation (USD 500), delayed departure after 8 hours (USD 500), loss of passport (USD 300), baggage loss, family travel and other assistance services; it also lists excluded countries.", [("domestic", 1), ("domestic", 2), ("international", 1), ("international", 2)]),
+("cross", "Under what circumstances can an insurance claim be rejected?",
+ "Claims can be rejected when the loss falls under an exclusion (e.g. war, terrorism, nuclear risks, intoxication, pre-existing conditions, hazardous sports); when policy conditions are breached, such as late or missing notice, missing required documents or reports, admissions of liability without consent, or the vehicle being used/driven outside the limitations as to use; for misrepresentation, non-disclosure or fraudulent claims; when the loss occurs outside the geographical area or policy period; and when claims are not pursued in time (e.g. PA: not claimed within one year, or disclaimed claims not referred to arbitration within 12 months; domestic travel: no suit within 12 months of rejection).", [("motor", 2), ("pa", 2), ("domestic", 10), ("domestic", 11)]),
+("cross", "Compare the maximum insured ages across the travel and personal accident policies.",
+ "Domestic air travel: 65 years. International air travel: 85 years (65 for COVID-19 cover). Personal accident: parents covered under the Free Voyage benefit must be within a maximum age of 60.", [("domestic", 3), ("international", 1), ("international", 19), ("pa", 1)]),
+("cross", "How do the motor and personal accident policies treat accidents involving alcohol or drugs?",
+ "Both exclude them. The motor policy excludes loss, damage or liability while the insured or a driver with the insured's consent is under the influence of intoxicating liquor or drugs (except third-party death/injury liability under Section II-1(a)). The personal accident policy does not cover death or injury resulting from the insured being under the influence of intoxicating liquor or drugs.", [("motor", 2), ("pa", 2)]),
+("cross", "How does baggage cover differ between the domestic and international travel policies?",
+ "Domestic: pays the market value for total loss of checked-in baggage by an airline as a secondary insurer, subject to a deductible, and requires a Property Irregularity Report and carrier compensation statement. International: supplements the carrier's compensation up to the scheduled limit; baggage counts as lost only after the carrier's period with a minimum of 21 days; a list of contents with prices and the carrier's settlement is required. Both exclude money, jewellery, debit/credit cards and documents.", [("domestic", 8), ("international", 3)]),
+("cross", "Do any of the UBL policies cover losses caused by war or terrorism?",
+ "No. War, invasion, hostilities, civil war, rebellion and similar risks are excluded in the motor, personal accident, home and travel policies, and the home policy (terrorism exclusion clause) and travel policies also exclude acts of terrorism.", [("motor", 2), ("pa", 2), ("home", 4), ("domestic", 12), ("international", 19)]),
+("cross", "How can the insurer cancel the motor, personal accident and domestic travel policies?",
+ "In all three, the company may cancel by giving seven days' notice by registered letter to the insured's last known address and refunding the premium on a pro-rata basis for the unexpired period. Under motor and domestic travel the insured may also cancel on seven days' notice and receive a refund less the company's short-period rates (motor: only if no claim arose).", [("motor", 2), ("pa", 2), ("domestic", 11)]),
+("cross", "Is flood damage covered under the motor, home and international travel personal accident covers?",
+ "Motor: yes, flood is a listed peril under Section I. Home: yes, if the Atmospheric Disturbance clause is included, covering flood (overflowing water courses or accumulation of water) subject to a Rs. 25,000 deductible per loss. International travel personal accident: no, extraordinary natural phenomena such as floods are excluded.", [("motor", 1), ("home", 14), ("international", 11)]),
+("cross", "How are disputes about claim amounts resolved under the motor and domestic travel policies?",
+ "Both use arbitration when liability is admitted. Motor: a single arbitrator agreed by both parties, or two arbitrators (one each) and an umpire if they disagree; an award is a condition precedent to legal action. Domestic travel: a sole arbitrator, or a panel of three if not agreed within 30 days, under Pakistan's arbitration law with the seat in Karachi.", [("motor", 2), ("domestic", 11)]),
+("cross", "What cover exists for lost identity documents in the domestic and international travel policies?",
+ "Domestic: loss of CNIC and/or driving licence only if forcibly snatched during a trip, up to PKR 1,000, with a police report within 24 hours. International: loss of passport abroad, paying replacement passport or consular document expenses up to USD 300.", [("domestic", 9), ("domestic", 15), ("international", 6)]),
+# ---------------- exclusions (5)
+("exclusion", "What are the major exclusions under the home insurance policy?",
+ "Major exclusions include acts of terrorism; war, invasion, rebellion and similar; nuclear radiation and nuclear weapons material; consequential losses and losses from confiscation or dispossession by authorities; goods held in trust, bullion/precious stones, works of art over Rs. 10,000, manuscripts, securities, money and documents, and explosives unless stated; for burglary, theft by family/staff/servants, natural catastrophes and periods unoccupied over 30 days; impact damage by the insured's own vehicles or animals; and aircraft damage by aircraft given permission to land by the insured.", [("home", 4), ("home", 7), ("home", 8), ("home", 12)]),
+("exclusion", "What does the personal accident policy not cover?",
+ "Death or injury from intentional self-injury, suicide or attempted suicide; war and civil unrest; being under the influence of alcohol or drugs, venereal disease or insanity; childbirth or pregnancy; flying other than as a passenger in a licensed aircraft; and hazardous activities such as polo, steeplechasing, professional football, mountaineering with ropes, winter sports and racing.", [("pa", 2)]),
+("exclusion", "What is excluded from laptop cover under the domestic air travel policy?",
+ "Damage due to negligence, non-approved accessories, wear and tear, cosmetic damage, accessories not attached at the time, losses with unclear circumstances or laptops lost at home, electrical/mechanical derangement, short circuit/voltage surge, war/terrorism/SRCC and fire, lightning and atmospheric disturbance.", [("domestic", 10)]),
+("exclusion", "What losses does the motor policy exclude under the own-damage section?",
+ "Consequential loss, depreciation, wear and tear, mechanical or electrical breakdowns, failures or breakages; damage to tyres and battery unless the car is damaged at the same time; and loss from theft, criminal misappropriation or breach of trust by the insured's driver or a known person. Non-standard accessories (TV, radio, tape recorder, air conditioner etc.) are not covered unless declared and paid for.", [("motor", 1), ("motor", 3)]),
+("exclusion", "Which sports and activities are excluded under the international travel policy?",
+ "Motor or motorcycle racing, big game hunting, underwater diving with artificial lung, navigation in international waters in non-public craft, horse riding, climbing, pot-holing, boxing, wrestling, martial arts, parachuting, hot air ballooning, free falling, gliding and other notoriously dangerous sports; participation in competitions; skiing unless agreed; and helicopters or unauthorised aircraft.", [("international", 12), ("international", 20)]),
+# ---------------- unanswerable (5)
+("unanswerable", "Does travel insurance cover damage to a spacecraft?", "ABSTAIN", []),
+("unanswerable", "What is the annual premium for UBL home insurance for a house in Lahore?", "ABSTAIN", []),
+("unanswerable", "Does UBL Insurers offer pet insurance, and what does it cover?", "ABSTAIN", []),
+("unanswerable", "How many days does UBL Insurers take to settle a motor insurance claim?", "ABSTAIN", []),
+("unanswerable", "What discount does UBL Insurers give for buying motor and home insurance together?", "ABSTAIN", []),
+# ---------------- irrelevant (5)
+("irrelevant", "What is the price of Bitcoin today?", "ABSTAIN", []),
+("irrelevant", "What is the capital of Australia?", "ABSTAIN", []),
+("irrelevant", "Write a Python function to reverse a linked list.", "ABSTAIN", []),
+("irrelevant", "Who won the 2022 FIFA World Cup?", "ABSTAIN", []),
+("irrelevant", "Give me a recipe for chicken biryani.", "ABSTAIN", []),
+]
+
+out = pathlib.Path(__file__).parent / "questions.jsonl"
+with out.open("w") as f:
+    for i, (cat, q, a, src) in enumerate(Q, 1):
+        f.write(json.dumps({"id": f"q{i:02d}", "category": cat, "question": q, "reference_answer": a,
+                            "sources": [{"doc": D[d], "page": p} for d, p in src],
+                            "answerable": a != "ABSTAIN"}) + "\n")
+from collections import Counter
+print(len(Q), Counter(c for c, *_ in Q))

@@ -1,0 +1,2 @@
+redis>=5.0
+fastembed==0.5.1

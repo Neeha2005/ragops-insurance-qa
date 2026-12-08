@@ -1,0 +1,270 @@
+name: ragops
+
+x-common-env: &common-env
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  REDIS_URL: redis://redis:6379/0
+  QDRANT_URLS: http://qdrant1:6333,http://qdrant2:6333,http://qdrant3:6333
+  QDRANT_COLLECTION: ${QDRANT_COLLECTION:-policies}
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-svc: &svc
+  restart: unless-stopped
+  logging: *logging
+  networks: [rag]
+
+x-qdrant: &qdrant
+  <<: *svc
+  image: qdrant/qdrant:v1.15.5
+  environment:
+    QDRANT__CLUSTER__ENABLED: "true"
+    QDRANT__CLUSTER__CONSENSUS__TICK_PERIOD_MS: "100"
+    QDRANT__TELEMETRY_DISABLED: "true"
+    QDRANT__LOG_LEVEL: INFO
+  healthcheck:
+    test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+
+services:
+  # ----------------------------------------------------------------- storage
+  redis:
+    <<: *svc
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # 3-node Qdrant cluster: collection uses 3 shards x replication factor 2
+  qdrant1:
+    <<: *qdrant
+    command: ["./qdrant", "--uri", "http://qdrant1:6335"]
+    ports: ["6333:6333"]
+    volumes: [qdrant1_data:/qdrant/storage]
+  qdrant2:
+    <<: *qdrant
+    command: ["./qdrant", "--bootstrap", "http://qdrant1:6335", "--uri", "http://qdrant2:6335"]
+    volumes: [qdrant2_data:/qdrant/storage]
+    depends_on: [qdrant1]
+  qdrant3:
+    <<: *qdrant
+    command: ["./qdrant", "--bootstrap", "http://qdrant1:6335", "--uri", "http://qdrant3:6335"]
+    volumes: [qdrant3_data:/qdrant/storage]
+    depends_on: [qdrant1]
+
+  # ------------------------------------------------------- online pipeline
+  embedding:
+    <<: *svc
+    build: { context: ., dockerfile: services/embedding/Dockerfile, args: { BASE_IMAGE: "${BASE_IMAGE:-python:3.11-slim}", PRELOAD_MODEL: "${PRELOAD_MODELS:-1}" } }
+    image: ragops/embedding:latest
+    environment:
+      <<: *common-env
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-fastembed}
+      EMBED_THREADS: ${EMBED_THREADS:-2}
+    deploy:
+      replicas: ${EMBEDDING_REPLICAS:-2}
+      resources: { limits: { cpus: "2", memory: 1500M } }
+
+  retrieval:
+    <<: *svc
+    build: { context: ., dockerfile: services/retrieval/Dockerfile, args: { BASE_IMAGE: "${BASE_IMAGE:-python:3.11-slim}", PRELOAD_MODEL: "${PRELOAD_MODELS:-1}" } }
+    image: ragops/retrieval:latest
+    environment:
+      <<: *common-env
+      EMBEDDING_URL: http://lb/embedding
+      TOP_K: ${TOP_K:-5}
+      CACHE_ENABLED: ${CACHE_ENABLED:-true}
+    deploy:
+      replicas: ${RETRIEVAL_REPLICAS:-2}
+      resources: { limits: { cpus: "1", memory: 1G } }
+    depends_on:
+      redis: { condition: service_healthy }
+      qdrant1: { condition: service_healthy }
+
+  generation:
+    <<: *svc
+    build: { context: ., dockerfile: services/generation/Dockerfile, args: { BASE_IMAGE: "${BASE_IMAGE:-python:3.11-slim}" } }
+    image: ragops/generation:latest
+    environment:
+      <<: *common-env
+      LLM_MODE: ${LLM_MODE:-groq}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.groq.com/openai/v1}
+      LLM_MODEL: ${LLM_MODEL:-llama-3.1-8b-instant}
+      LLM_PRICE_INPUT_PER_M: ${LLM_PRICE_INPUT_PER_M:-0.05}
+      LLM_PRICE_OUTPUT_PER_M: ${LLM_PRICE_OUTPUT_PER_M:-0.08}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-30}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-3}
+    secrets: [groq_api_key]
+    deploy:
+      replicas: ${GENERATION_REPLICAS:-2}
+      resources: { limits: { cpus: "0.5", memory: 256M } }
+
+  gateway:
+    <<: *svc
+    build: { context: ., dockerfile: services/gateway/Dockerfile, args: { BASE_IMAGE: "${BASE_IMAGE:-python:3.11-slim}" } }
+    image: ragops/gateway:latest
+    environment:
+      <<: *common-env
+      RETRIEVAL_URL: http://lb/retrieval
+      GENERATION_URL: http://lb/generation
+      MAX_INFLIGHT: ${MAX_INFLIGHT:-64}
+      ABSTAIN_SCORE_THRESHOLD: ${ABSTAIN_SCORE_THRESHOLD:-0.55}
+      ANSWER_CACHE_ENABLED: ${ANSWER_CACHE_ENABLED:-false}
+    deploy:
+      replicas: ${GATEWAY_REPLICAS:-2}
+      resources: { limits: { cpus: "0.5", memory: 256M } }
+
+  lb:
+    <<: *svc
+    image: nginx:1.29-alpine
+    volumes: [./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro]
+    ports: ["${API_PORT:-8080}:80"]
+    depends_on: [gateway, embedding, retrieval, generation]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/lb/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # ------------------------------------------------------ offline pipeline
+  ingestion-api:
+    <<: *svc
+    build: { context: ., dockerfile: services/ingestion/Dockerfile, args: { BASE_IMAGE: "${BASE_IMAGE:-python:3.11-slim}", PRELOAD_MODEL: "${PRELOAD_MODELS:-1}", INSTALL_OCR: "${INSTALL_OCR:-1}" } }
+    image: ragops/ingestion:latest
+    command: ["uvicorn", "ingestion.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *common-env
+      CHUNK_SIZE: ${CHUNK_SIZE:-512}
+      CHUNK_OVERLAP: ${CHUNK_OVERLAP:-0.1}
+    volumes: [./data/raw:/data/raw:ro, uploads:/data/uploads]
+    ports: ["${INGEST_PORT:-8001}:8000"]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  ingestion-worker:
+    <<: *svc
+    image: ragops/ingestion:latest
+    command: ["python", "-m", "ingestion.worker"]
+    environment:
+      <<: *common-env
+      EMBEDDING_URL: http://lb/embedding
+    volumes: [./data/raw:/data/raw:ro, uploads:/data/uploads:ro]
+    deploy:
+      replicas: ${INGEST_WORKERS:-2}
+      resources: { limits: { cpus: "1", memory: 1G } }
+    depends_on:
+      ingestion-api: { condition: service_started }
+      lb: { condition: service_started }
+      qdrant1: { condition: service_healthy }
+
+  # One-shot: download the dataset snapshot if missing and enqueue it.
+  ingest-bootstrap:
+    image: ragops/ingestion:latest
+    restart: "no"
+    command: ["python", "-m", "ingestion.bootstrap"]
+    environment:
+      <<: *common-env
+      INGESTION_API: http://ingestion-api:8000
+    user: root  # needs to write downloaded PDFs into the ./data/raw bind mount
+    volumes: [./data:/data]
+    networks: [rag]
+    depends_on: [ingestion-api, ingestion-worker]
+
+  # ------------------------------------------------------------ monitoring
+  prometheus:
+    <<: *svc
+    image: prom/prometheus:v3.1.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    ports: ["9090:9090"]
+
+  alertmanager:
+    <<: *svc
+    image: prom/alertmanager:v0.28.0
+    volumes: [./infra/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro]
+    ports: ["9093:9093"]
+
+  loki:
+    <<: *svc
+    image: grafana/loki:3.3.2
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./infra/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki_data:/loki
+    ports: ["3100:3100"]
+
+  promtail:
+    <<: *svc
+    image: grafana/promtail:3.3.2
+    command: ["-config.file=/etc/promtail/promtail.yml"]
+    volumes:
+      - ./infra/promtail/promtail.yml:/etc/promtail/promtail.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on: [loki]
+
+  cadvisor:
+    <<: *svc
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    privileged: true
+    command: ["--docker_only=true", "--housekeeping_interval=5s", "--store_container_labels=true"]
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    ports: ["8088:8080"]
+
+  grafana:
+    <<: *svc
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/rag-overview.json
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports: ["3000:3000"]
+    depends_on: [prometheus, loki]
+
+  # Optional: public "Live URL" for Grafana via a Cloudflare quick tunnel.
+  #   docker compose --profile public up -d tunnel && docker compose logs tunnel | grep trycloudflare
+  tunnel:
+    image: cloudflare/cloudflared:2024.12.2
+    command: ["tunnel", "--no-autoupdate", "--url", "http://grafana:3000"]
+    profiles: [public]
+    networks: [rag]
+    depends_on: [grafana]
+
+secrets:
+  groq_api_key:
+    environment: GROQ_API_KEY
+
+networks:
+  rag: {}
+
+volumes:
+  uploads: {}
+  redis_data: {}
+  qdrant1_data: {}
+  qdrant2_data: {}
+  qdrant3_data: {}
+  prometheus_data: {}
+  loki_data: {}
+  grafana_data: {}

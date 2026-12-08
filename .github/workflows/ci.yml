@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      ragas:
+        description: "Also run the full Ragas evaluation with Groq (needs GROQ_API_KEY secret)"
+        type: boolean
+        default: false
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install pytest pymupdf tokenizers pytesseract pillow ./common
+      - run: python -m pytest -q tests
+      - name: Validate compose file
+        run: GROQ_API_KEY=x docker compose config -q
+
+  rag-eval:
+    # Spins up the whole stack (real embedding model, simulated LLM), indexes
+    # the dataset and fails the build if retrieval/abstention quality regresses.
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || 'unset' }}
+      LLM_MODE: ${{ (github.event.inputs.ragas == 'true') && 'groq' || 'mock' }}
+      EMBEDDING_REPLICAS: 1
+      RETRIEVAL_REPLICAS: 1
+      GENERATION_REPLICAS: 1
+      GATEWAY_REPLICAS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -r eval/requirements.txt
+      - name: Start stack
+        run: |
+          touch .env
+          docker compose up --build -d
+      - name: Wait for indexing
+        run: |
+          for i in $(seq 1 120); do
+            n=$(curl -s localhost:6333/collections/policies | python -c "import sys,json; print(json.load(sys.stdin)['result']['points_count'])" 2>/dev/null || echo 0)
+            pending=$(curl -s localhost:8001/health | python -c "import sys,json; print(json.load(sys.stdin)['queue_depth'])" 2>/dev/null || echo 1)
+            echo "points=$n queue=$pending"; if [ "$n" -gt 0 ] && [ "$pending" = "0" ]; then sleep 30; break; fi; sleep 10
+          done
+      - name: Evaluate
+        run: |
+          if [ "$LLM_MODE" = "groq" ]; then python eval/run_eval.py --name ci; else python eval/run_eval.py --name ci --no-ragas --delay 0; fi
+      - name: Quality gate
+        run: python eval/check_regression.py results/eval/ci/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: eval-results, path: results/eval/ci }
+      - if: failure()
+        run: docker compose logs --tail 200

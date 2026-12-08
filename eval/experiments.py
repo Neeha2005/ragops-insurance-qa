@@ -1,0 +1,88 @@
+"""Parameter experiments (one factor at a time around a baseline).
+
+Baseline: chunk 512 tokens, overlap 10 %, top-k 5, no reranking.
+  chunk size : 256 / 512 / 1024        (overlap 10 %, k 5)
+  overlap    : 0 % / 10 % / 20 %       (chunk 512, k 5)
+  top-k      : 3 / 5 / 10              (chunk 512, overlap 10 %)
+  reranking  : off / on (k 5, 20 candidates, cross-encoder)
+
+Each chunking variant is indexed into its own Qdrant collection through the
+normal ingestion pipeline, so the online system keeps serving during indexing.
+
+Usage:
+  python eval/experiments.py                 # index + evaluate everything
+  python eval/experiments.py --only k3,k10   # subset
+  python eval/experiments.py --skip-index --no-ragas
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+import time
+
+import httpx
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+INGEST = "http://localhost:8001"
+
+CONFIGS = {
+    "baseline": {"chunk": 512, "overlap": 0.1, "k": 5, "rerank": False},
+    "c256":     {"chunk": 256, "overlap": 0.1, "k": 5, "rerank": False},
+    "c1024":    {"chunk": 1024, "overlap": 0.1, "k": 5, "rerank": False},
+    "o0":       {"chunk": 512, "overlap": 0.0, "k": 5, "rerank": False},
+    "o20":      {"chunk": 512, "overlap": 0.2, "k": 5, "rerank": False},
+    "k3":       {"chunk": 512, "overlap": 0.1, "k": 3, "rerank": False},
+    "k10":      {"chunk": 512, "overlap": 0.1, "k": 10, "rerank": False},
+    "rerank":   {"chunk": 512, "overlap": 0.1, "k": 5, "rerank": True},
+}
+
+
+def coll(c: dict) -> str:
+    return f"policies_c{c['chunk']}_o{int(c['overlap'] * 100)}"
+
+
+def index(collection: str, chunk: int, overlap: float) -> None:
+    r = httpx.post(f"{INGEST}/ingest/directory", json={"path": "/data/raw", "collection": collection, "chunk_size": chunk, "overlap": overlap}, timeout=30)
+    r.raise_for_status()
+    ids = r.json()["job_ids"]
+    print(f"indexing {collection}: {len(ids)} jobs")
+    while True:
+        st = [httpx.get(f"{INGEST}/jobs/{i}", timeout=10).json()["status"] for i in ids]
+        if all(s not in ("queued", "processing") for s in st):
+            print(f"  done: {st}")
+            return
+        time.sleep(3)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", default="")
+    ap.add_argument("--skip-index", action="store_true")
+    ap.add_argument("--no-ragas", action="store_true")
+    ap.add_argument("--workers", default="2")
+    args = ap.parse_args()
+    names = [n for n in CONFIGS if not args.only or n in args.only.split(",")]
+
+    if not args.skip_index:
+        for c in {coll(CONFIGS[n]): CONFIGS[n] for n in names}.items():
+            index(c[0], c[1]["chunk"], c[1]["overlap"])
+
+    for n in names:
+        c = CONFIGS[n]
+        cmd = [sys.executable, str(ROOT / "eval" / "run_eval.py"), "--name", n, "--collection", coll(c), "--top-k", str(c["k"]), "--workers", args.workers]
+        if c["rerank"]:
+            cmd.append("--rerank")
+        if args.no_ragas:
+            cmd.append("--no-ragas")
+        print(">>", " ".join(cmd))
+        subprocess.run(cmd, check=True)
+
+    subprocess.run([sys.executable, str(ROOT / "eval" / "report.py")], check=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
