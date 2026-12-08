@@ -126,6 +126,7 @@ async def _call_groq(messages, model: str, temperature: float) -> tuple[str, dic
     payload = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": LLM_MAX_TOKENS}
     if "gpt-oss" in model and LLM_REASONING_EFFORT:
         payload["reasoning_effort"] = LLM_REASONING_EFFORT
+        payload["include_reasoning"] = False
     err = "unknown"
     for attempt in range(1, LLM_MAX_RETRIES + 1):
         delay = min(0.5 * 2 ** (attempt - 1), 8.0)

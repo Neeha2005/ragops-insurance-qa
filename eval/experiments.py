@@ -9,6 +9,10 @@ Baseline: chunk 512 tokens, overlap 10 %, top-k 5, no reranking.
 Each chunking variant is indexed into its own Qdrant collection through the
 normal ingestion pipeline, so the online system keeps serving during indexing.
 
+Free-tier budget: every config is evaluated on a stratified sample of 20
+answerable questions (+4 negatives) with 4 Ragas metrics; scores are cached,
+so a rerun after hitting the daily token limit continues where it stopped.
+
 Usage:
   python eval/experiments.py                 # index + evaluate everything
   python eval/experiments.py --only k3,k10   # subset
@@ -65,6 +69,9 @@ def main() -> int:
     ap.add_argument("--skip-index", action="store_true")
     ap.add_argument("--no-ragas", action="store_true")
     ap.add_argument("--workers", default="2")
+    ap.add_argument("--sample", default="20", help="answerable questions per config (0 = all 40)")
+    ap.add_argument("--metrics", default="faithfulness,answer_relevancy,context_recall,answer_correctness",
+                    help="Ragas metrics for the sweep (LLM context precision is replaced by the free page-level precision@k)")
     args = ap.parse_args()
     names = [n for n in CONFIGS if not args.only or n in args.only.split(",")]
 
@@ -80,13 +87,16 @@ def main() -> int:
 
     for n in names:
         c = CONFIGS[n]
-        cmd = [sys.executable, str(ROOT / "eval" / "run_eval.py"), "--name", n, "--collection", coll(c), "--top-k", str(c["k"]), "--workers", args.workers]
+        cmd = [sys.executable, str(ROOT / "eval" / "run_eval.py"), "--name", n, "--collection", coll(c), "--top-k", str(c["k"]),
+               "--workers", args.workers, "--metrics", args.metrics, "--out", str(ROOT / "results" / "eval_sweep")]
+        if args.sample and args.sample != "0":
+            cmd += ["--sample", args.sample]
         if c["rerank"]:
             cmd.append("--rerank")
         if args.no_ragas:
             cmd.append("--no-ragas")
         print(">>", " ".join(cmd))
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=False)  # one failing config (e.g. quota) must not stop the others
 
     subprocess.run([sys.executable, str(ROOT / "eval" / "report.py")], check=True)
     return 0

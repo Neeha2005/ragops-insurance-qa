@@ -293,7 +293,8 @@ services:
       RAG_API: http://lb
       INGEST_API: http://ingestion-api:8000
       GROQ_API_KEY: ${GROQ_API_KEY:-}
-      JUDGE_MODEL: ${JUDGE_MODEL:-openai/gpt-oss-120b}
+      JUDGE_MODELS: ${JUDGE_MODELS:-openai/gpt-oss-120b,qwen/qwen3.8-27b}
+      JUDGE_CONTEXT_CHARS: ${JUDGE_CONTEXT_CHARS:-1000}
       COMPOSE_PROJECT_NAME: ragops
     volumes:
       - ./:/work

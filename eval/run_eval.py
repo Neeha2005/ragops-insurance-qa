@@ -1,34 +1,44 @@
-"""Automated RAG evaluation.
+"""Automated RAG evaluation (free-tier friendly, resumable).
 
-1. Sends every question in eval/questions.jsonl to the running system
-   (POST /query) and records answer, contexts, abstention, latency, tokens.
-2. Retrieval metrics against the reference sources (doc-level and page-level
-   hit@k and MRR) - cheap, deterministic, used as the CI regression gate.
-3. Abstention metrics: correct abstention on unanswerable / irrelevant
-   questions, false abstention on answerable ones.
-4. Ragas metrics on answerable questions: Faithfulness, Answer Relevancy,
-   Context Precision, Context Recall, Answer Correctness (LLM-as-judge via an
-   OpenAI-compatible API, Groq by default).
+1. Sends each question in eval/questions.jsonl to the running system
+   (POST /query) and stores answer, contexts, abstention, latency, tokens.
+   Answers are saved per question and reused on reruns (resume).
+2. Retrieval metrics against the reference sources (doc/page hit@k, page MRR,
+   page-level precision@k) - deterministic, no LLM, used as CI gate.
+3. Abstention: correct abstention on unanswerable / irrelevant questions,
+   false abstention on answerable ones.
+4. Ragas (LLM-as-judge) on answerable questions: faithfulness,
+   answer_relevancy, context_precision, context_recall, answer_correctness.
+   - each metric runs as its own pass, on its own judge model (spread over
+     JUDGE_MODELS so each model's daily token quota is used separately)
+   - judge contexts are trimmed (--judge-context-chars) to cut tokens
+   - every finished (question, metric) score is cached; a rerun only scores
+     what is missing (e.g. the next day after hitting a daily limit)
 
 Usage:
   python eval/run_eval.py --name baseline
-  python eval/run_eval.py --name k10 --top-k 10
-  python eval/run_eval.py --name c256 --collection policies_c256_o10
+  python eval/run_eval.py --name k10 --top-k 10 --sample 20 --metrics faithfulness,answer_relevancy,context_recall,answer_correctness
   python eval/run_eval.py --name smoke --no-ragas --limit 10
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import pathlib
 import statistics
 import sys
 import time
+from collections import defaultdict
 
 import httpx
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+ALL_METRICS = ["faithfulness", "answer_relevancy", "context_precision", "context_recall", "answer_correctness"]
+# relative judge cost -> used to balance metrics over judge models
+WEIGHT = {"faithfulness": 3, "context_precision": 3, "context_recall": 2, "answer_correctness": 2, "answer_relevancy": 1}
 
 
 def load_env() -> None:
@@ -44,8 +54,27 @@ def pct(values, p):
     if not values:
         return None
     s = sorted(values)
-    k = max(0, min(len(s) - 1, int(round(p / 100 * (len(s) - 1)))))
-    return s[k]
+    return s[max(0, min(len(s) - 1, int(round(p / 100 * (len(s) - 1)))))]
+
+
+def select_questions(qs: list[dict], sample: int | None, limit: int | None) -> list[dict]:
+    if limit:
+        return qs[:limit]
+    if not sample:
+        return qs
+    # deterministic stratified sample: round-robin over answerable categories
+    by_cat = defaultdict(list)
+    for q in qs:
+        if q["answerable"]:
+            by_cat[q["category"]].append(q)
+    picked, i = [], 0
+    while len(picked) < sample and any(by_cat.values()):
+        cat = sorted(by_cat)[i % len(by_cat)]
+        if by_cat[cat]:
+            picked.append(by_cat[cat].pop(0))
+        i += 1
+    neg = [q for q in qs if q["category"] == "unanswerable"][:2] + [q for q in qs if q["category"] == "irrelevant"][:2]
+    return picked + neg
 
 
 def ask(client: httpx.Client, api: str, q: dict, args) -> dict:
@@ -54,6 +83,7 @@ def ask(client: httpx.Client, api: str, q: dict, args) -> dict:
         payload["collection"] = args.collection
     if args.threshold is not None:
         payload["score_threshold"] = args.threshold
+    err = ""
     for attempt in range(6):
         t = time.perf_counter()
         try:
@@ -74,7 +104,7 @@ def ask(client: httpx.Client, api: str, q: dict, args) -> dict:
 
 
 def retrieval_metrics(rows: list[dict]) -> dict:
-    doc_hits, page_hits, rr = [], [], []
+    doc_hits, page_hits, rr, prec = [], [], [], []
     for r in rows:
         refs = r["q"]["sources"]
         if not refs:
@@ -86,49 +116,114 @@ def retrieval_metrics(rows: list[dict]) -> dict:
         page_hits.append(any((g["doc_name"], g.get("page")) in ref_pages for g in got))
         rank = next((i for i, g in enumerate(got, 1) if (g["doc_name"], g.get("page")) in ref_pages), None)
         rr.append(1 / rank if rank else 0.0)
+        prec.append(sum((g["doc_name"], g.get("page")) in ref_pages for g in got) / len(got) if got else 0.0)
     n = len(doc_hits) or 1
-    return {"doc_hit_rate": sum(doc_hits) / n, "page_hit_rate": sum(page_hits) / n, "page_mrr": sum(rr) / n}
+    return {"doc_hit_rate": sum(doc_hits) / n, "page_hit_rate": sum(page_hits) / n, "page_mrr": sum(rr) / n,
+            "page_precision_at_k": sum(prec) / n}
 
 
-def run_ragas(rows: list[dict], judge_model: str, workers: int) -> tuple[dict, list[dict]]:
-    from langchain_community.embeddings import FastEmbedEmbeddings
+# ----------------------------------------------------------------- Ragas
+def _judge_llm(model: str):
     from langchain_openai import ChatOpenAI
+    from ragas.llms import LangchainLLMWrapper
+
+    # keep judge reasoning short / hidden so it doesn't burn the token quota
+    if "gpt-oss" in model:
+        extra = {"reasoning_effort": "low", "include_reasoning": False}
+    elif "qwen" in model:
+        extra = {"reasoning_effort": "none", "reasoning_format": "hidden"}
+    else:
+        extra = {}
+    return LangchainLLMWrapper(ChatOpenAI(
+        model=model, base_url=os.getenv("JUDGE_BASE_URL", "https://api.groq.com/openai/v1"),
+        api_key=os.getenv("JUDGE_API_KEY") or os.getenv("GROQ_API_KEY"), temperature=0,
+        max_retries=2, timeout=120, extra_body=extra or None,
+    ))
+
+
+def assign_judges(metrics: list[str], models: list[str]) -> dict[str, str]:
+    load = {m: 0 for m in models}
+    out = {}
+    for met in sorted(metrics, key=lambda m: -WEIGHT[m]):
+        model = min(load, key=load.get)
+        out[met] = model
+        load[model] += WEIGHT[met]
+    return out
+
+
+def _metric(name: str):
+    from ragas.metrics import AnswerCorrectness, Faithfulness, LLMContextPrecisionWithReference, LLMContextRecall, ResponseRelevancy
+
+    return {
+        "faithfulness": Faithfulness, "answer_relevancy": lambda: ResponseRelevancy(strictness=1),
+        "context_precision": LLMContextPrecisionWithReference, "context_recall": LLMContextRecall,
+        "answer_correctness": AnswerCorrectness,
+    }[name]()
+
+
+def run_ragas(rows: list[dict], metrics: list[str], judges: list[str], workers: int, ctx_chars: int, cache_path: pathlib.Path):
+    from langchain_community.embeddings import FastEmbedEmbeddings
     from ragas import EvaluationDataset, RunConfig, evaluate
     from ragas.embeddings import LangchainEmbeddingsWrapper
-    from ragas.llms import LangchainLLMWrapper
-    from ragas.metrics import (
-        AnswerCorrectness, Faithfulness, LLMContextPrecisionWithReference, LLMContextRecall, ResponseRelevancy,
-    )
 
-    llm = LangchainLLMWrapper(ChatOpenAI(
-        model=judge_model, base_url=os.getenv("JUDGE_BASE_URL", "https://api.groq.com/openai/v1"),
-        api_key=os.getenv("JUDGE_API_KEY") or os.getenv("GROQ_API_KEY"), temperature=0, max_retries=6, timeout=120,
-    ))
-    emb = LangchainEmbeddingsWrapper(FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5", cache_dir=os.getenv("FASTEMBED_CACHE_PATH")))
-    samples = [
-        {
-            "user_input": r["q"]["question"],
-            "response": r["resp"].get("answer", ""),
-            "retrieved_contexts": r["resp"].get("contexts") or [""],
-            "reference": r["q"]["reference_answer"],
-        }
-        for r in rows
-    ]
-    ds = EvaluationDataset.from_list(samples)
-    metrics = [Faithfulness(), ResponseRelevancy(), LLMContextPrecisionWithReference(), LLMContextRecall(), AnswerCorrectness()]
-    res = evaluate(ds, metrics=metrics, llm=llm, embeddings=emb,
-                   run_config=RunConfig(max_workers=workers, timeout=180, max_retries=10, max_wait=60), show_progress=True)
-    df = res.to_pandas()
-    rename = {"faithfulness": "faithfulness", "answer_relevancy": "answer_relevancy",
-              "llm_context_precision_with_reference": "context_precision", "context_recall": "context_recall",
-              "answer_correctness": "answer_correctness"}
-    df = df.rename(columns=rename)
-    cols = [c for c in rename.values() if c in df.columns]
-    df["id"] = [r["q"]["id"] for r in rows]
-    df["category"] = [r["q"]["category"] for r in rows]
-    means = {c: float(df[c].mean()) for c in cols}
-    by_cat = {cat: {c: float(g[c].mean()) for c in cols} for cat, g in df.groupby("category")}
-    return {"overall": means, "by_category": by_cat}, df[["id", "category", *cols]].to_dict("records")
+    cache: dict[tuple, float] = {}
+    if cache_path.exists():
+        for line in cache_path.read_text().splitlines():
+            c = json.loads(line)
+            cache[(c["key"], c["metric"])] = c["score"]
+
+    samples = []
+    for r in rows:
+        ctxs = [c[:ctx_chars] for c in (r["resp"].get("contexts") or [])] or [""]
+        s = {"user_input": r["q"]["question"], "response": r["resp"].get("answer", ""),
+             "retrieved_contexts": ctxs, "reference": r["q"]["reference_answer"]}
+        key = hashlib.sha1(json.dumps(s, sort_keys=True).encode()).hexdigest()
+        samples.append((r["q"], s, key))
+
+    emb = None
+    if {"answer_relevancy", "answer_correctness"} & set(metrics):  # only these need embeddings
+        emb = LangchainEmbeddingsWrapper(FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5", cache_dir=os.getenv("FASTEMBED_CACHE_PATH")))
+    plan = assign_judges(metrics, judges)
+    print("judge assignment:", plan)
+    for met in metrics:
+        todo = [(q, s, k) for q, s, k in samples if (k, met) not in cache]
+        if not todo:
+            print(f"[ragas] {met}: all {len(samples)} cached")
+            continue
+        print(f"[ragas] {met}: scoring {len(todo)} samples with {plan[met]} ({len(samples) - len(todo)} cached)")
+        res = evaluate(EvaluationDataset.from_list([s for _, s, _ in todo]), metrics=[_metric(met)], llm=_judge_llm(plan[met]),
+                       embeddings=emb, run_config=RunConfig(max_workers=workers, timeout=180, max_retries=3, max_wait=20),
+                       show_progress=True, raise_exceptions=False)
+        col = [c for c in res.to_pandas().columns if c not in ("user_input", "response", "retrieved_contexts", "reference")][0]
+        scores = list(res.to_pandas()[col])
+        ok = 0
+        with cache_path.open("a") as f:
+            for (q, _, k), v in zip(todo, scores):
+                if v is not None and not (isinstance(v, float) and math.isnan(v)):
+                    cache[(k, met)] = float(v)
+                    f.write(json.dumps({"id": q["id"], "metric": met, "key": k, "score": float(v), "judge": plan[met]}) + "\n")
+                    ok += 1
+        if ok < len(todo):
+            print(f"[ragas] {met}: {len(todo) - ok} samples failed (rate limit?). Scores so far are cached - rerun later to finish.")
+
+    per_q, by_cat = [], defaultdict(lambda: defaultdict(list))
+    overall = defaultdict(list)
+    for q, _, k in samples:
+        row = {"id": q["id"], "category": q["category"]}
+        for met in metrics:
+            v = cache.get((k, met))
+            row[met] = v
+            if v is not None:
+                overall[met].append(v)
+                by_cat[q["category"]][met].append(v)
+        per_q.append(row)
+    summary = {
+        "overall": {m: (statistics.mean(v) if v else None) for m, v in ((m, overall[m]) for m in metrics)},
+        "coverage": {m: f"{len(overall[m])}/{len(samples)}" for m in metrics},
+        "by_category": {c: {m: statistics.mean(v) for m, v in d.items()} for c, d in by_cat.items()},
+        "judges": plan, "judge_context_chars": ctx_chars,
+    }
+    return summary, per_q
 
 
 def main() -> int:
@@ -141,24 +236,39 @@ def main() -> int:
     ap.add_argument("--top-k", type=int, default=5)
     ap.add_argument("--rerank", action="store_true")
     ap.add_argument("--threshold", type=float, default=None)
-    ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--limit", type=int, default=None, help="first N questions (debugging)")
+    ap.add_argument("--sample", type=int, default=None, help="stratified sample of N answerable questions (+2 unanswerable, +2 irrelevant)")
     ap.add_argument("--no-ragas", action="store_true")
-    ap.add_argument("--judge-model", default=os.getenv("JUDGE_MODEL", "openai/gpt-oss-120b"))
-    ap.add_argument("--workers", type=int, default=2, help="parallel Ragas judge workers (keep low for free-tier rate limits)")
+    ap.add_argument("--metrics", default=os.getenv("EVAL_METRICS", ",".join(ALL_METRICS)))
+    ap.add_argument("--judge-models", default=os.getenv("JUDGE_MODELS", os.getenv("JUDGE_MODEL", "openai/gpt-oss-120b,qwen/qwen3.8-27b")))
+    ap.add_argument("--judge-context-chars", type=int, default=int(os.getenv("JUDGE_CONTEXT_CHARS", "1000")))
+    ap.add_argument("--workers", type=int, default=2, help="parallel judge calls (keep low on the free tier)")
     ap.add_argument("--delay", type=float, default=float(os.getenv("EVAL_DELAY", "0.5")), help="seconds between queries")
+    ap.add_argument("--fresh", action="store_true", help="ignore saved answers and re-ask every question")
     ap.add_argument("--out", default=str(ROOT / "results" / "eval"))
     args = ap.parse_args()
 
-    qs = [json.loads(l) for l in open(args.questions)]
-    if args.limit:
-        qs = qs[: args.limit]
+    qs = select_questions([json.loads(l) for l in open(args.questions)], args.sample, args.limit)
     out = pathlib.Path(args.out) / args.name
     out.mkdir(parents=True, exist_ok=True)
+    cfg = {"collection": args.collection or "default", "top_k": args.top_k, "rerank": args.rerank, "threshold": args.threshold}
+    cfg_hash = hashlib.sha1(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:10]
+
+    saved = {}
+    ans_path = out / "answers.jsonl"
+    if ans_path.exists() and not args.fresh:
+        for line in ans_path.read_text().splitlines():
+            d = json.loads(line)
+            if d.get("cfg") == cfg_hash and not d["resp"].get("error"):
+                saved[d["id"]] = d["resp"]
 
     rows = []
     with httpx.Client(timeout=120) as c:
-        # we also want the raw retrieval list (incl. chunks below threshold) for retrieval metrics
         for i, q in enumerate(qs, 1):
+            if q["id"] in saved:
+                rows.append({"q": q, "resp": saved[q["id"]]})
+                print(f"[{i:02d}/{len(qs)}] {q['category']:<12} saved")
+                continue
             resp = ask(c, args.api, q, args)
             try:
                 rr = c.post(f"{args.api}/retrieval/retrieve", json={"query": q["question"], "top_k": args.top_k, "rerank": args.rerank,
@@ -167,32 +277,23 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 resp["retrieved"] = []
             rows.append({"q": q, "resp": resp})
+            with ans_path.open("a") as f:
+                f.write(json.dumps({"id": q["id"], "cfg": cfg_hash, "category": q["category"], "question": q["question"], "resp": resp}) + "\n")
             status = "ERR" if resp.get("error") else ("ABSTAIN" if resp.get("abstained") else "ok")
             print(f"[{i:02d}/{len(qs)}] {q['category']:<12} {status:<8} {resp.get('client_latency_ms', 0):7.0f} ms  {q['question'][:60]}")
             time.sleep(args.delay)
-
-    with open(out / "answers.jsonl", "w") as f:
-        for r in rows:
-            f.write(json.dumps({"id": r["q"]["id"], "category": r["q"]["category"], "question": r["q"]["question"],
-                                "answer": r["resp"].get("answer"), "abstained": r["resp"].get("abstained"),
-                                "error": r["resp"].get("error"), "sources": r["resp"].get("sources"),
-                                "retrieved": r["resp"].get("retrieved"), "timings_ms": r["resp"].get("timings_ms"),
-                                "usage": r["resp"].get("usage"), "client_latency_ms": r["resp"].get("client_latency_ms")}) + "\n")
 
     ok = [r for r in rows if not r["resp"].get("error")]
     answerable = [r for r in ok if r["q"]["answerable"]]
     neg = [r for r in ok if not r["q"]["answerable"]]
     lat = [r["resp"]["client_latency_ms"] for r in ok if "client_latency_ms" in r["resp"]]
-    llm_lat = [r["resp"]["timings_ms"].get("llm") for r in ok if r["resp"]["timings_ms"].get("llm")]
-    usage_in = sum(r["resp"].get("usage", {}).get("input_tokens", 0) for r in ok)
-    usage_out = sum(r["resp"].get("usage", {}).get("output_tokens", 0) for r in ok)
+    llm_lat = [r["resp"]["timings_ms"].get("llm") for r in ok if r["resp"].get("timings_ms", {}).get("llm")]
     summary = {
-        "name": args.name,
-        "config": {"collection": args.collection or "default", "top_k": args.top_k, "rerank": args.rerank, "threshold": args.threshold},
-        "n_questions": len(qs), "n_errors": len(rows) - len(ok),
+        "name": args.name, "config": cfg, "n_questions": len(qs), "sampled": bool(args.sample), "n_errors": len(rows) - len(ok),
         "latency_ms": {"avg": statistics.mean(lat) if lat else None, "p50": pct(lat, 50), "p95": pct(lat, 95), "max": max(lat) if lat else None},
         "llm_latency_ms_avg": statistics.mean(llm_lat) if llm_lat else None,
-        "tokens": {"input": usage_in, "output": usage_out},
+        "tokens": {"input": sum(r["resp"].get("usage", {}).get("input_tokens", 0) for r in ok),
+                   "output": sum(r["resp"].get("usage", {}).get("output_tokens", 0) for r in ok)},
         "cost_usd": sum(r["resp"].get("cost_usd", 0) or 0 for r in ok),
         "abstention": {
             "correct_abstention_unanswerable": _rate([r for r in neg if r["q"]["category"] == "unanswerable"]),
@@ -202,7 +303,9 @@ def main() -> int:
         "retrieval": retrieval_metrics(answerable),
     }
     if not args.no_ragas and answerable:
-        scores, per_q = run_ragas(answerable, args.judge_model, args.workers)
+        metrics = [m.strip() for m in args.metrics.split(",") if m.strip()]
+        judges = [m.strip() for m in args.judge_models.split(",") if m.strip()]
+        scores, per_q = run_ragas(answerable, metrics, judges, args.workers, args.judge_context_chars, out / "ragas_cache.jsonl")
         summary["ragas"] = scores
         with open(out / "ragas_per_question.jsonl", "w") as f:
             for row in per_q:

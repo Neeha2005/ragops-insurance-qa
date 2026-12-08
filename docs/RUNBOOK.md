@@ -77,27 +77,29 @@ Then run any script with `docker compose run --rm tools python <script>`. Result
 ## 7. Verify the reference answers
 Open `eval\build_questions.py`. For each answerable question, check the answer against the PDF page listed. Fix any you disagree with, then run `docker compose run --rm tools python eval/build_questions.py` to regenerate `questions.jsonl`.
 
-## 8. Baseline evaluation
+## 8. Baseline evaluation (full 50 questions, all 5 Ragas metrics)
 ```
-docker compose run --rm tools python eval/run_eval.py --name baseline --workers 1
+docker compose run --rm tools python eval/run_eval.py --name baseline --workers 2
 ```
-**Success:** `results\eval\baseline\summary.json` exists and has `ragas` scores.
-- If many answerable questions abstain (`false_abstention_answerable` is high), lower `ABSTAIN_SCORE_THRESHOLD` in `.env` (for example to 0.45), run `docker compose up -d gateway`, and re-run.
-- If unanswerable or irrelevant questions get answered, raise the threshold.
-- Groq 429 errors are retried automatically. If the run is very slow, you have hit your Groq rate limit.
+**Free-tier budget.** Groq gives each model 200K tokens/day. The generator (`openai/gpt-oss-20b`) and the two judges (`openai/gpt-oss-120b`, `qwen/qwen3.8-27b`) each have their own quota, and the script spreads the metrics over the two judges. A full baseline uses roughly 130–150K generator tokens and 150–180K per judge, so it usually fits in one day, possibly two.
+**Resumable.** Answers and every finished (question, metric) score are saved. If you hit a 429 "tokens per day" error, wait or come back the next day and run **the same command** again; it only scores what's missing. `summary.json` shows `coverage` per metric (e.g. `40/40`).
+- If many answerable questions abstain (`false_abstention_answerable` is high), lower `ABSTAIN_SCORE_THRESHOLD` in `.env` (e.g. 0.45), run `docker compose up -d gateway`, and re-run with `--fresh`.
+- If `qwen/qwen3.8-27b` isn't available on your account, set `JUDGE_MODELS=openai/gpt-oss-120b` in `.env`.
 
 ## 9. Experiments (chunk size, overlap, top-k, reranking)
-First a fast pass with no LLM judge, to check everything works:
+The sweep uses a stratified sample of 20 answerable questions (+4 negatives) and 4 Ragas metrics per config. LLM context precision is replaced by the free page-level precision@k. That is about 60–130K generator tokens and about 60K per judge per config, so plan **2–3 configs per day** (the generator quota is the bottleneck).
+1. Index all collections and run the free retrieval/abstention metrics (no judge tokens):
 ```
 docker compose run --rm tools python eval/experiments.py --no-ragas
 ```
-Then the full run. You can split it across days if you hit Groq's daily limit:
+2. Then add Ragas scores, a few configs per day. The assignment needs at least 3 parameters; chunk size, top-k and reranking are enough:
 ```
-docker compose run --rm tools python eval/experiments.py --skip-index --only baseline,c256,c1024 --workers 1
-docker compose run --rm tools python eval/experiments.py --skip-index --only o0,o20,k3 --workers 1
-docker compose run --rm tools python eval/experiments.py --skip-index --only k10,rerank --workers 1
+docker compose run --rm tools python eval/experiments.py --skip-index --only baseline,c256,c1024
+docker compose run --rm tools python eval/experiments.py --skip-index --only k3,k10,rerank
+docker compose run --rm tools python eval/experiments.py --skip-index --only o0,o20        # optional
 ```
-**Output:** `results\experiments.md`, `experiments_quality.png`, `experiments_latency.png`.
+Re-running a batch after a rate-limit error only fills in what's missing.
+**Output:** `results\experiments.md`, `experiments_quality.png`, `experiments_latency.png` (built from `results\eval_sweep\`).
 
 ## 10. Load tests
 ```
