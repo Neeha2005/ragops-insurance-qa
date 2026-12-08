@@ -124,6 +124,7 @@ git push
 ```
 
 ## Troubleshooting
+- **Build fails with `pip install ... exit code: 1` or `THESE PACKAGES DO NOT MATCH THE HASHES`:** a download was cut off on a slow connection. Turn off any VPN, then build one image at a time: `$env:COMPOSE_PARALLEL_LIMIT=1; docker compose build`. Downloaded packages are cached between attempts, so each retry is faster.
 - **A container keeps restarting:** run `docker compose logs <service> --tail 50`.
 - **cAdvisor fails on Docker Desktop:** only the CPU/memory Grafana panels are affected. The load-test script measures CPU and memory with `docker stats` instead.
 - **Start over completely:** `docker compose down -v`, then `docker compose up --build -d`. This deletes all indexed data.
