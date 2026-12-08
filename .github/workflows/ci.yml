@@ -47,11 +47,14 @@ jobs:
           docker compose up --build -d
       - name: Wait for indexing
         run: |
+          # wait until the bootstrap has enqueued the 5 PDFs and every job has finished
           for i in $(seq 1 120); do
-            n=$(curl -s localhost:6333/collections/policies | python -c "import sys,json; print(json.load(sys.stdin)['result']['points_count'])" 2>/dev/null || echo 0)
-            pending=$(curl -s localhost:8001/health | python -c "import sys,json; print(json.load(sys.stdin)['queue_depth'])" 2>/dev/null || echo 1)
-            echo "points=$n queue=$pending"; if [ "$n" -gt 0 ] && [ "$pending" = "0" ]; then sleep 30; break; fi; sleep 10
+            st=$(curl -s localhost:8001/jobs | python -c "import sys,json; j=json.load(sys.stdin); print(len(j), sum(x.get('status') in ('queued','processing') for x in j))" 2>/dev/null || echo "0 1")
+            set -- $st; echo "jobs=$1 pending=$2"
+            if [ "$1" -ge 5 ] && [ "$2" = "0" ]; then break; fi; sleep 10
           done
+          curl -s localhost:8001/jobs
+          curl -s localhost:6333/collections/policies | python -c "import sys,json; print('points:', json.load(sys.stdin)['result']['points_count'])"
       - name: Evaluate
         run: |
           if [ "$LLM_MODE" = "groq" ]; then python eval/run_eval.py --name ci; else python eval/run_eval.py --name ci --no-ragas --delay 0; fi
