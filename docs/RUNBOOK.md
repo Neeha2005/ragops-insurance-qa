@@ -1,6 +1,6 @@
 # Step-by-step runbook (Windows + Docker Desktop)
 
-Commands are for **PowerShell**. In PowerShell, `curl` is an alias, so use `curl.exe` or `Invoke-RestMethod`.
+Commands work in **Command Prompt** and PowerShell (in PowerShell, type `curl.exe` instead of `curl`).
 
 | # | Step | Time |
 |---|---|---|
@@ -10,7 +10,7 @@ Commands are for **PowerShell**. In PowerShell, `curl` is an alias, so use `curl
 | 3 | Wait for indexing | 2–5 min |
 | 4 | First query | 1 min |
 | 5 | Grafana and live URL | 2 min |
-| 6 | Python environment | 5 min |
+| 6 | Build the tools container | 5 min |
 | 7 | Verify the 50 reference answers | 30–60 min (manual) |
 | 8 | Baseline evaluation | 15–40 min |
 | 9 | Experiments | 2–6 h (can be split) |
@@ -20,11 +20,11 @@ Commands are for **PowerShell**. In PowerShell, `curl` is an alias, so use `curl
 
 ## 0. Prerequisites
 - Docker Desktop is running. In *Settings → Resources*, give it at least **6 GB** of memory and 4 CPUs.
-- Git and Python 3.10+ (`python --version`).
+- Git. (Python is not needed: the scripts run in the tools container.)
 - A Groq API key from https://console.groq.com/keys.
 
 ## 1. Clone and configure
-```powershell
+```
 cd $HOME\Documents
 git clone https://github.com/Neeha2005/ragops-insurance-qa.git
 cd ragops-insurance-qa
@@ -33,22 +33,22 @@ notepad .env      # set GROQ_API_KEY=gsk_... and GRAFANA_ADMIN_PASSWORD=<somethi
 ```
 
 ## 2. Build and start
-```powershell
+```
 docker compose up --build -d
 docker compose ps
 ```
 **Success:** every service shows `running`, most show `(healthy)`, and `ingest-bootstrap` shows `Exited (0)`.
 
 ## 3. Wait for indexing
-```powershell
+```
 Invoke-RestMethod http://localhost:8001/jobs | Format-Table doc_name, status
 (Invoke-RestMethod http://localhost:6333/collections/policies).result.points_count
 ```
 **Success:** all 5 PDFs show `indexed` and points_count is well above 0. The scanned Home PDF takes the longest (OCR).
-If a download failed (`docker compose logs ingest-bootstrap`), run `python scripts\download_dataset.py`, then `docker compose up -d ingest-bootstrap`.
+If a download failed (`docker compose logs ingest-bootstrap`), run `docker compose up -d ingest-bootstrap` again.
 
 ## 4. First query
-```powershell
+```
 $body = @{ question = "Does motor insurance cover damage caused by flooding?" } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri http://localhost:8080/query -ContentType "application/json" -Body $body
 ```
@@ -59,27 +59,27 @@ Also ask "What is the price of Bitcoin today?". **Success:** `abstained: True`.
 ## 5. Grafana and live URL
 - Open http://localhost:3000 and go to Dashboards → RAGOps → *RAGOps – Insurance QA Overview*. Panels fill in as you send queries.
 - To get the live URL:
-```powershell
+```
 docker compose --profile public up -d tunnel
 docker compose logs tunnel | Select-String trycloudflare
 ```
 The URL changes every time the tunnel restarts, so start it shortly before you submit or demo.
 - For logs, go to Explore → Loki → `{compose_service="gateway"} | json`.
 
-## 6. Python environment (for eval and load tests)
-```powershell
-python -m venv .venv
-Set-ExecutionPolicy -Scope Process Bypass
-.\.venv\Scripts\Activate.ps1
-pip install -r eval\requirements.txt
+## 6. Tools container (no local Python needed)
+All evaluation, experiment, load-test and failure-test scripts run inside Docker, so your local Python version doesn't matter. Build the tools image once (about 150 MB extra to download):
 ```
+docker compose --profile tools build tools
+```
+Then run any script with `docker compose run --rm tools python <script>`. Results are written straight into the `results\` folder of your repo.
+(If you do want local Python: use Python 3.11 or 3.12. Python 3.14 has no wheels yet for some of the packages.)
 
 ## 7. Verify the reference answers
-Open `eval\build_questions.py`. For each answerable question, check the answer against the PDF page listed. Fix any you disagree with, then run `python eval\build_questions.py` to regenerate `questions.jsonl`.
+Open `eval\build_questions.py`. For each answerable question, check the answer against the PDF page listed. Fix any you disagree with, then run `docker compose run --rm tools python eval/build_questions.py` to regenerate `questions.jsonl`.
 
 ## 8. Baseline evaluation
-```powershell
-python eval\run_eval.py --name baseline --workers 1
+```
+docker compose run --rm tools python eval/run_eval.py --name baseline --workers 1
 ```
 **Success:** `results\eval\baseline\summary.json` exists and has `ragas` scores.
 - If many answerable questions abstain (`false_abstention_answerable` is high), lower `ABSTAIN_SCORE_THRESHOLD` in `.env` (for example to 0.45), run `docker compose up -d gateway`, and re-run.
@@ -88,36 +88,36 @@ python eval\run_eval.py --name baseline --workers 1
 
 ## 9. Experiments (chunk size, overlap, top-k, reranking)
 First a fast pass with no LLM judge, to check everything works:
-```powershell
-python eval\experiments.py --no-ragas
+```
+docker compose run --rm tools python eval/experiments.py --no-ragas
 ```
 Then the full run. You can split it across days if you hit Groq's daily limit:
-```powershell
-python eval\experiments.py --skip-index --only baseline,c256,c1024 --workers 1
-python eval\experiments.py --skip-index --only o0,o20,k3 --workers 1
-python eval\experiments.py --skip-index --only k10,rerank --workers 1
+```
+docker compose run --rm tools python eval/experiments.py --skip-index --only baseline,c256,c1024 --workers 1
+docker compose run --rm tools python eval/experiments.py --skip-index --only o0,o20,k3 --workers 1
+docker compose run --rm tools python eval/experiments.py --skip-index --only k10,rerank --workers 1
 ```
 **Output:** `results\experiments.md`, `experiments_quality.png`, `experiments_latency.png`.
 
 ## 10. Load tests
-```powershell
-python loadtest\run_matrix.py --mode mock                                          # ~25 min, simulated LLM
-python loadtest\plot.py --mode mock
-python loadtest\run_matrix.py --mode real --replicas 1,2,4 --users 1,10,25 --duration 60s   # ~15 min, real Groq
-python loadtest\plot.py --mode real
+```
+docker compose run --rm tools python loadtest/run_matrix.py --mode mock      # ~25 min, simulated LLM
+docker compose run --rm tools python loadtest/plot.py --mode mock
+docker compose run --rm tools python loadtest/run_matrix.py --mode real --users 1,10,25 --duration 60s   # ~15 min, real Groq
+docker compose run --rm tools python loadtest/plot.py --mode real
 ```
 Close other heavy apps while these run. Real-LLM runs will show 429s and errors at higher user counts. That is expected: record it as the rate-limit finding.
 Also record your Groq limits from https://console.groq.com/settings/limits.
 
 ## 11. Failure tests
-```powershell
-python scripts\failure_tests.py
+```
+docker compose run --rm tools python scripts/failure_tests.py
 ```
 **Output:** `results\failure_tests.md`. If one scenario fails, re-run just that one with `--only qdrant` (or whichever failed).
 
 ## 12. Report and push
 Paste the results into `docs\report.md` sections 5–7, then:
-```powershell
+```
 git add results docs eval
 git commit -m "Add measured results and report"
 git push

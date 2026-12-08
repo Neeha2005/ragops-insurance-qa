@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -26,7 +27,8 @@ import time
 import httpx
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-INGEST = "http://localhost:8001"
+INGEST = os.getenv("INGEST_API", "http://localhost:8001")
+API = os.getenv("RAG_API", "http://localhost:8080")
 
 CONFIGS = {
     "baseline": {"chunk": 512, "overlap": 0.1, "k": 5, "rerank": False},
@@ -74,7 +76,7 @@ def main() -> int:
         # first rerank call downloads the cross-encoder (~80 MB) into a shared volume; warm every replica
         print("warming up reranker (first time downloads ~80 MB)...")
         for _ in range(8):
-            httpx.post("http://localhost:8080/embedding/rerank", json={"query": "warm up", "documents": ["a", "b"]}, timeout=600)
+            httpx.post(f"{API}/embedding/rerank", json={"query": "warm up", "documents": ["a", "b"]}, timeout=600)
 
     for n in names:
         c = CONFIGS[n]

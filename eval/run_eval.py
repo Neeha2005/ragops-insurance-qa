@@ -104,7 +104,7 @@ def run_ragas(rows: list[dict], judge_model: str, workers: int) -> tuple[dict, l
         model=judge_model, base_url=os.getenv("JUDGE_BASE_URL", "https://api.groq.com/openai/v1"),
         api_key=os.getenv("JUDGE_API_KEY") or os.getenv("GROQ_API_KEY"), temperature=0, max_retries=6, timeout=120,
     ))
-    emb = LangchainEmbeddingsWrapper(FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5"))
+    emb = LangchainEmbeddingsWrapper(FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5", cache_dir=os.getenv("FASTEMBED_CACHE_PATH")))
     samples = [
         {
             "user_input": r["q"]["question"],

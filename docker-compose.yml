@@ -72,7 +72,6 @@ services:
         PRELOAD_RERANKER: ${PRELOAD_RERANKER:-0}
         INSTALL_OCR: ${INSTALL_OCR:-1}
     image: ragops/app:latest
-    pull_policy: build
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--app-dir", "/app/services/embedding"]
     environment:
       <<: *common-env
@@ -279,6 +278,28 @@ services:
       - grafana_data:/var/lib/grafana
     ports: ["3000:3000"]
     depends_on: [prometheus, loki]
+
+  # Evaluation / load-test / failure-test toolbox (no local Python needed):
+  #   docker compose run --rm tools python eval/run_eval.py --name baseline
+  tools:
+    profiles: [tools]
+    build:
+      context: .
+      dockerfile: tools/Dockerfile   # builds FROM the local ragops/app image (run `docker compose up --build -d` first)
+    image: ragops/tools:latest
+    user: root
+    working_dir: /work
+    environment:
+      RAG_API: http://lb
+      INGEST_API: http://ingestion-api:8000
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      JUDGE_MODEL: ${JUDGE_MODEL:-openai/gpt-oss-120b}
+      COMPOSE_PROJECT_NAME: ragops
+    volumes:
+      - ./:/work
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck: { disable: true }
+    networks: [rag]
 
   # Optional: public "Live URL" for Grafana via a Cloudflare quick tunnel.
   #   docker compose --profile public up -d tunnel && docker compose logs tunnel | grep trycloudflare

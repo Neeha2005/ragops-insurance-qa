@@ -69,7 +69,7 @@ def wait_ready(timeout: int = 120) -> None:
 
 
 def t_embedding() -> None:
-    dc("up", "-d", "--no-build", "--scale", "embedding=2", "embedding")
+    dc("up", "-d", "--no-build", "--no-deps", "--scale", "embedding=2", "embedding")
     time.sleep(8)
     ids = containers("embedding")
     victim = ids[0]
@@ -92,7 +92,7 @@ def t_qdrant() -> None:
 
 
 def t_llm() -> None:
-    dc("up", "-d", "--no-build", "generation", env={"LLM_MODE": "groq", "LLM_BASE_URL": "http://llm-down.invalid/v1", "LLM_MAX_RETRIES": "3"})
+    dc("up", "-d", "--no-build", "--no-deps", "generation", env={"LLM_MODE": "groq", "LLM_BASE_URL": "http://llm-down.invalid/v1", "LLM_MAX_RETRIES": "3"})
     wait_ready()
     time.sleep(5)
     t = time.perf_counter()
@@ -102,7 +102,7 @@ def t_llm() -> None:
     body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
     logs = dc("logs", "--since", "2m", "generation")
     retries = logs.count('"llm retry"')
-    dc("up", "-d", "--no-build", "generation")  # restore configuration from .env
+    dc("up", "-d", "--no-build", "--no-deps", "generation")  # restore configuration from .env
     wait_ready()
     record("LLM API unavailable", "Bounded retries and graceful error response",
            r.status_code == 503 and "error" in body and el < 60000,

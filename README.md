@@ -152,9 +152,16 @@ All ten sample questions from the assignment are included. Each reference answer
 
 ## 4. Running evaluation, experiments, load and failure tests
 
+All scripts run inside the `tools` container (Python 3.11 + Ragas + Locust + Docker CLI), so you don't need a local Python install:
+
 ```bash
-python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -r eval/requirements.txt
+docker compose --profile tools build tools
+docker compose run --rm tools python eval/run_eval.py --name baseline
+```
+
+To run them with local Python instead (3.11 or 3.12), use `pip install -r eval/requirements.txt` and the commands below.
+
+```bash
 
 # Ragas + retrieval + abstention metrics for the running config
 python eval/run_eval.py --name baseline

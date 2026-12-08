@@ -28,6 +28,7 @@ import httpx
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCALED = ["gateway", "retrieval", "embedding", "generation"]
+API = os.getenv("RAG_API", "http://localhost:8080")
 
 
 def sh(cmd: list[str], env: dict | None = None) -> str:
@@ -36,7 +37,7 @@ def sh(cmd: list[str], env: dict | None = None) -> str:
 
 def scale(n: int, mode: str) -> None:
     env = {"LLM_MODE": "mock" if mode == "mock" else "groq"}
-    args = ["docker", "compose", "up", "-d", "--no-build"]
+    args = ["docker", "compose", "up", "-d", "--no-build", "--no-deps"]
     for s in SCALED:
         args += ["--scale", f"{s}={n}"]
     args += SCALED
@@ -45,7 +46,7 @@ def scale(n: int, mode: str) -> None:
     deadline = time.time() + 180
     while time.time() < deadline:
         try:
-            if httpx.get("http://localhost:8080/ready", timeout=3).status_code == 200:
+            if httpx.get(f"{API}/ready", timeout=3).status_code == 200:
                 break
         except httpx.HTTPError:
             pass
@@ -73,7 +74,7 @@ def sample_stats(stop: threading.Event, out: list) -> None:
 
 
 def run_locust(users: int, duration: str, prefix: pathlib.Path) -> dict:
-    cmd = [sys.executable, "-m", "locust", "-f", str(ROOT / "loadtest" / "locustfile.py"), "--headless", "--host", "http://localhost:8080",
+    cmd = [sys.executable, "-m", "locust", "-f", str(ROOT / "loadtest" / "locustfile.py"), "--headless", "--host", API,
            "-u", str(users), "-r", str(max(1, users // 5)), "--run-time", duration, "--csv", str(prefix), "--only-summary"]
     stop, samples = threading.Event(), []
     t = threading.Thread(target=sample_stats, args=(stop, samples), daemon=True)
@@ -123,7 +124,9 @@ def main() -> int:
         w.writeheader()
         w.writerows(rows)
     print("wrote", out / "summary.csv")
-    sh(["docker", "compose", "up", "-d", "--no-build"])  # restore default topology/config from .env
+    # restore default replica counts/config from .env (only the stateless services:
+    # never run a full `up` from inside the tools container, bind mounts would break)
+    sh(["docker", "compose", "up", "-d", "--no-build", "--no-deps", *SCALED])
     return 0
 
 

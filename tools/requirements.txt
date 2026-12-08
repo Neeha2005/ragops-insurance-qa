@@ -1,0 +1,9 @@
+# Extra packages for evaluation / load testing (the app image already has
+# fastembed, httpx, numpy, pillow, ...).
+ragas==0.2.15
+langchain-openai>=0.2,<0.4
+langchain-community>=0.3,<0.4
+pandas>=2.0
+matplotlib>=3.8
+locust>=2.29
+pytest>=8
