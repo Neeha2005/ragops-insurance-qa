@@ -17,6 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from qdrant_client import models
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from ragcommon.logging import setup_logging
 from ragcommon.metrics import CACHE, ERRORS, RETRIEVED_CHUNKS, STAGE_LATENCY, TOP_SCORE
@@ -136,6 +137,12 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
                 search_params=models.SearchParams(hnsw_ef=128),
             ).points,
         )
+    except UnexpectedResponse as e:
+        if e.status_code == 404:
+            raise HTTPException(404, f"collection '{req.collection}' not found") from e
+        ERRORS.labels(SERVICE, "qdrant_unavailable").inc()
+        log.error("qdrant search failed", extra={"error": str(e)[:200], "collection": req.collection})
+        raise HTTPException(503, "vector database unavailable") from e
     except Exception as e:
         ERRORS.labels(SERVICE, "qdrant_unavailable").inc()
         log.error("qdrant search failed", extra={"error": str(e)[:200], "collection": req.collection})

@@ -17,6 +17,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 
+import httpx
 import redis.asyncio as aioredis
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -66,7 +67,9 @@ instrument(app, SERVICE)
 
 
 class QueryRequest(BaseModel):
-    question: str = Field(..., min_length=3, max_length=2000, examples=["Does motor insurance cover flood damage?"])
+    model_config = {"json_schema_extra": {"examples": [{"question": "Does motor insurance cover damage caused by flooding?"}]}}
+
+    question: str = Field(..., min_length=3, max_length=2000)
     top_k: int = Field(5, ge=1, le=20)
     collection: str | None = Field(None, description="Override the Qdrant collection (used by experiments)")
     rerank: bool = False
@@ -115,6 +118,16 @@ async def _answer(req: QueryRequest) -> QueryResponse:
         payload["collection"] = req.collection
     try:
         ret = await state["retrieval"].post_json("/retrieve", payload)
+    except httpx.HTTPStatusError as e:
+        if 400 <= e.response.status_code < 500:  # client error (e.g. unknown collection): pass it through
+            try:
+                detail = e.response.json().get("detail", e.response.text)
+            except ValueError:
+                detail = e.response.text
+            raise HTTPException(e.response.status_code, detail) from e
+        ERRORS.labels(SERVICE, "retrieval_failed").inc()
+        log.error("retrieval failed", extra={"error": str(e)[:200]})
+        raise HTTPException(503, "retrieval unavailable, please retry", headers={"Retry-After": "2"}) from e
     except Exception as e:
         ERRORS.labels(SERVICE, "retrieval_failed").inc()
         log.error("retrieval failed", extra={"error": str(e)[:200]})
