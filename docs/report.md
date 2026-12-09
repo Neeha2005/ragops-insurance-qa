@@ -113,7 +113,7 @@ Note: in the sweep collections, 1 of the 5 policy PDFs failed to index, so absol
 * **Overlap: some helps, more doesn't.** With no overlap, page hit drops from 0.73 to 0.63, because clauses and exclusion lists that cross a chunk boundary get split. 20 % overlap is no better than 10 % (0.70) and stores more chunks, so 10 % is the sweet spot.
 * **Top-k: diminishing returns.** Going from k = 3 to 5 raises page hit from 0.58 to 0.73. k = 10 adds only 0.02 more, while precision falls to 0.16 (most of the extra chunks are distractors) and the prompt doubles in size. k = 5 is the best trade-off. Cross-document questions are the case that benefits from a larger k.
 * **Latency is not a factor.** All retrieval configurations take 34–40 ms on average (P95 under 55 ms). End-to-end latency is dominated by the LLM call (about 6 s on the Groq free tier, see 5.1), so the choice should be made on quality and prompt cost.
-* **Abstention:** the similarity threshold (0.55) rejected all 10 irrelevant questions and no answerable ones in every configuration. Unanswerable but on-topic questions (for example premium amounts) pass the threshold by design, and are refused by the LLM instead (5/5 in the end-to-end baseline).
+* **Abstention:** the similarity threshold (0.55) rejected all 5 irrelevant questions and none of the 40 answerable ones in every configuration. Unanswerable but on-topic questions (for example premium amounts) pass the threshold by design, and are refused by the LLM instead (5/5 in the end-to-end baseline).
 * **Recommended configuration:** 256-token chunks, 10 % overlap, k = 5.
 
 ## 6. Load testing and scalability
