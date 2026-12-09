@@ -43,7 +43,7 @@ See [architecture.md](architecture.md) for the diagram and request flows. Summar
 ## 4. Evaluation methodology
 
 * **Dataset:** 50 questions ([eval/questions.jsonl](../eval/questions.jsonl)): 15 simple, 10 complex/conditional, 10 cross-document, 5 exclusions, 5 unanswerable and 5 irrelevant. Each has a reference answer and source pages, checked by hand against the PDFs.
-* **Ragas metrics** on the 40 answerable questions, with an LLM judge (Groq `openai/gpt-oss-120b`) and bge-small embeddings: Faithfulness, Answer Relevancy, Context Precision (with reference), Context Recall and Answer Correctness.
+* **Ragas metrics** on the 40 answerable questions, with LLM judges on Groq (`openai/gpt-oss-120b` for faithfulness and answer correctness, `qwen/qwen3.8-27b` for answer relevancy and context precision, `openai/gpt-oss-20b` for context recall; spread over models because of free-tier token quotas) and bge-small embeddings. Faithfulness and answer relevancy are scored on answered questions only; each retrieved context is given to the judge up to 2,500 characters (one 512-token chunk): Faithfulness, Answer Relevancy, Context Precision (with reference), Context Recall and Answer Correctness.
 * **Retrieval metrics**, deterministic and free: document hit@k, page hit@k and page MRR against the reference sources.
 * **Abstention**, evaluated separately: correct-abstention rate on unanswerable and on irrelevant questions, and false-abstention rate on answerable questions.
 * **Latency** is measured client-side (wall clock) and server-side (per-stage timings in the response and Prometheus histograms).
@@ -64,21 +64,44 @@ Points to discuss once the numbers are in:
 
 ## 6. Load testing and scalability
 
-*Paste the `results/load/mock/summary.csv` table, `load_comparison.png` and `cpu_by_service.png`. Report the real-LLM results (`results/load/real/`) separately.*
+Workloads: 1, 10, 25, 50 and 100 concurrent Locust users × 1, 2 and 4 replicas of gateway, retrieval, embedding and generation (60 s per run, 0.5–1.5 s think time, cache disabled). The LLM is simulated (`LLM_MODE=mock`, ~0.6 s per call) so the test measures our infrastructure rather than Groq's free-tier quota. Raw data: [results/load/mock/summary.csv](../results/load/mock/summary.csv).
 
-Workloads: 1, 10, 25, 50 and 100 concurrent users × 1, 2 and 4 replicas of gateway, retrieval, embedding and generation (60 s per run, 0.5–1.5 s think time, cache disabled).
+| Replicas | Users | Throughput (req/s) | Avg latency (ms) | P95 latency (ms) | Errors |
+|---|---|---|---|---|---|
+| 1 | 1 | 0.6 | 661 | 970 | 0.0 % |
+| 1 | 10 | 5.6 | 706 | 1000 | 0.0 % |
+| 1 | 25 | 14.5 | 684 | 960 | 0.0 % |
+| 1 | 50 | 26.4 | 823 | 1600 | 0.0 % |
+| 1 | 100 | 24.0 | 2914 | 5600 | 0.1 % |
+| 2 | 1 | 0.6 | 626 | 970 | 0.0 % |
+| 2 | 10 | 5.9 | 635 | 910 | 0.0 % |
+| 2 | 25 | 14.7 | 656 | 920 | 0.0 % |
+| 2 | 50 | 28.8 | 675 | 950 | 0.0 % |
+| 2 | 100 | 48.1 | 998 | 1800 | 0.0 % |
+| 4 | 1 | 0.6 | 691 | 930 | 0.0 % |
+| 4 | 10 | 6.0 | 643 | 920 | 0.0 % |
+| 4 | 25 | 14.6 | 664 | 930 | 0.0 % |
+| 4 | 50 | 28.5 | 683 | 960 | 0.0 % |
+| 4 | 100 | 48.3 | 997 | 1500 | 0.0 % |
 
-Points to discuss:
+![Load comparison](../results/load/mock/load_comparison.png)
+![CPU by service](../results/load/mock/cpu_by_service.png)
 
-* Throughput, average and P95 latency, and error rate per replica count.
-* Where the bottleneck is. With the simulated LLM it's usually the CPU-bound **embedding** service, then Qdrant. With the real LLM it's the **external rate limit**: 429s appear and retries add latency.
-* What horizontal scaling improved, and where it stopped helping (shared host CPU, the single Nginx instance, Qdrant).
-* **Groq rate limits:** record the limits shown for your account at <https://console.groq.com/settings/limits> for `openai/gpt-oss-20b` and the judge model (requests/min, tokens/min, requests/day), and how the system behaved when it hit them.
+**Findings**
 
-| Model | RPM | TPM | RPD | Observed behaviour |
-|---|---|---|---|---|
-| openai/gpt-oss-20b | | | | |
-| openai/gpt-oss-120b (judge) | | | | |
+* **Up to 25 users, replica count doesn't matter.** Latency stays at about 0.65 s, which is mostly the simulated LLM call (~0.6 s). Throughput grows linearly with users, so the system is not saturated.
+* **One replica saturates between 50 and 100 users.** At 50 users P95 already rises to 1.6 s. At 100 users throughput *falls* (26.4 → 24.0 req/s), average latency is 4.4× the low-load value (2.9 s), P95 is 5.6 s, and the gateway's backpressure starts returning a few 503s (0.1 %). Requests queue in front of the single embedding and gateway processes, which are CPU-bound.
+* **Two replicas double capacity at 100 users:** 48.1 req/s (2.0×), average 1.0 s (−66 %), P95 1.8 s (−68 %) and no errors.
+* **Four replicas add nothing more at this load** (48.3 req/s). With 0.5–1.5 s think time, 100 users can offer at most about 100 / (1 s think + 1 s response) ≈ 50 req/s, and two replicas already serve all of it. Only P95 improves slightly (1.8 → 1.5 s). Telling 2 and 4 replicas apart would need more than 100 users. Also, all replicas share one host's CPUs, so gains would flatten once the host saturates.
+* **Bottleneck:** with one replica it's the CPU-bound embedding (query encoding) and gateway path. With the real LLM it's the external Groq rate limit (see below), which caps real throughput far below what the infrastructure can serve.
+
+**Groq rate limits (free tier, from console.groq.com/docs/rate-limits)**
+
+| Model | RPM | RPD | TPM | TPD | Observed behaviour |
+|---|---|---|---|---|---|
+| openai/gpt-oss-20b (generator) | 30 | 1K | 8K | 200K | ~2.7K input tokens per query, so about 70 full queries a day; 429 "tokens per day" once exhausted. The generation service retries 429/5xx with bounded backoff, then returns 503 `llm_unavailable` with Retry-After. |
+| openai/gpt-oss-120b (judge) | 30 | 1K | 8K | 200K | Ragas judging hit the rolling 24 h token limit; the eval stops that metric and resumes later from its cache. |
+| qwen/qwen3.8-27b (judge) | 30 | 1K | 8K | 200K | Also an undocumented 1,000 *output*-tokens-per-minute limit, counted on `max_tokens`, so it only judges short-output metrics. |
 
 ## 7. Reliability and fault tolerance
 
