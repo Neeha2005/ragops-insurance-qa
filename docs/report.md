@@ -51,9 +51,50 @@ See [architecture.md](architecture.md) for the diagram and request flows. Summar
 
 ## 5. Experimental results
 
-*Paste `results/experiments.md` here and embed `results/experiments_quality.png` and `results/experiments_latency.png`.*
+### 5.1 Baseline (chunk 512, overlap 10 %, k = 5, no rerank): all 50 questions
 
-Points to discuss once the numbers are in:
+Source: [results/eval/baseline/summary.json](../results/eval/baseline/summary.json).
+
+**Ragas (LLM-as-judge)**
+
+| Metric | Score | Scored samples | Judge |
+|---|---|---|---|
+| Faithfulness | 0.84 | 17 / 31 answered | qwen/qwen3.8-27b, gpt-oss-120b |
+| Answer relevancy | 0.92 | 31 / 31 answered | qwen/qwen3.8-27b |
+| Context precision | 0.51 | 8 / 40 | gpt-oss-120b, qwen/qwen3.8-27b |
+| Context recall | 0.85 | 17 / 40 | gpt-oss-20b |
+| Answer correctness | n/a | 0 / 40 | not reached within the free-tier quota |
+
+Coverage is partial because each Groq model allows 200K tokens per rolling 24 h on the free tier. Scoring is cached per (question, metric) and resumes when quota is available, so the means above are over the samples scored so far. They are indicative, not final, especially context precision (n = 8).
+
+**Retrieval (deterministic, all 40 answerable questions)**
+
+| Doc hit@5 | Page hit@5 | Page MRR | Page precision@5 |
+|---|---|---|---|
+| 0.95 | 0.75 | 0.44 | 0.22 |
+
+**Abstention**
+
+| Correct abstention (unanswerable) | Correct abstention (irrelevant) | False abstention (answerable) |
+|---|---|---|
+| 1.00 (5/5) | 1.00 (5/5) | 0.225 (9/40) |
+
+**Latency and cost:** average 5.5 s, P50 4.9 s, P95 17.3 s end to end; the LLM call alone averages 6.0 s (when called). 132.6K input and 5.4K output tokens for 50 questions, about $0.007 in total ($0.00014 per question at Groq list price for gpt-oss-20b).
+
+**Findings**
+
+* **Answers are grounded and on-topic.** Faithfulness 0.84 and answer relevancy 0.92 mean that, when the system answers, most claims are supported by the retrieved policy text. Relevancy is high in every category (0.89–0.94).
+* **Retrieval finds the right document almost always (0.95), and the right page 75 % of the time.** But the right page is often not ranked first (MRR 0.44), and only about 1 in 5 retrieved chunks is from a reference page (page precision 0.22; Ragas context precision 0.51). Context recall is high (0.85): the needed information is usually somewhere in the top 5. This pattern is what reranking or a smaller k should improve (section 5.2).
+* **Abstention is safe but too cautious.** All unanswerable and irrelevant questions were refused (irrelevant ones by the similarity threshold, before any LLM call, which costs no tokens). But 9 of 40 answerable questions (22.5 %) were also refused, mostly cross-document and exclusion questions. There the answer is spread over several policies and the LLM, told to answer only from context, returned `INSUFFICIENT_CONTEXT`. This is the main quality weakness. Remedies: a larger k for multi-policy questions, query decomposition per policy, or a softer prompt that allows partial answers.
+* **Latency is dominated by the LLM API.** Retrieval takes well under a second (see the load tests). The P95 of 17 s comes from Groq free-tier queueing and from our bounded retries on 429s.
+
+### 5.2 Parameter experiments
+
+*Pending: paste `results/experiments.md` and the two charts here.*
+
+Because of the free-tier quota, the parameter sweep is retrieval-only. It uses all 40 answerable questions per configuration and makes no LLM calls. It compares chunk size (256/512/1024), overlap (0/10/20 %), top-k (3/5/10) and reranking on/off, using doc/page hit@k, page MRR, page precision@k (a deterministic stand-in for context precision), similarity-threshold abstention and retrieval latency. Full Ragas scores were computed for the baseline only.
+
+Points to discuss for 5.2:
 
 * **Chunk size.** Small chunks (256) tend to raise context precision but lower recall for conditional and cross-document questions. Large chunks (1024) do the opposite, use more prompt tokens and cost more, and are **truncated to 512 tokens by the embedding model**, so their vectors only represent the first half.
 * **Overlap.** It mainly helps when clauses span chunk boundaries (lists of exclusions, depreciation tables), at the cost of more chunks and storage.
