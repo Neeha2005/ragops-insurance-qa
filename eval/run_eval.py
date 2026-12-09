@@ -131,11 +131,11 @@ def retrieval_metrics(rows: list[dict]) -> dict:
 # ----------------------------------------------------------------- Ragas
 def _judge_family(model: str) -> dict:
     """Per-model request settings. qwen on the Groq free tier allows only 1000 output
-    tokens per minute, so its max_tokens must stay below that and calls run one at a time."""
+    tokens per minute (counted on max_tokens), so max_tokens is kept small and calls run one at a time."""
     if "gpt-oss" in model:
         return {"extra": {"reasoning_effort": "low", "include_reasoning": False}, "max_tokens": 2048, "workers": None}
     if "qwen" in model:
-        return {"extra": {"reasoning_effort": "none", "reasoning_format": "hidden"}, "max_tokens": 900, "workers": 1}
+        return {"extra": {"reasoning_effort": "none", "reasoning_format": "hidden"}, "max_tokens": 450, "workers": 1}
     return {"extra": {}, "max_tokens": 1024, "workers": None}
 
 
@@ -163,7 +163,10 @@ def judge_quota(model: str) -> str | None:
     """Tiny probe call. Returns None if the judge can be used now, or Groq's message
     if its daily quota is used up. Waits out per-minute limits."""
     fam = _judge_family(model)
-    body = {"model": model, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 16, **fam["extra"]}
+    # Groq's daily limit is a rolling window checked against input + max_tokens, so ask for as many
+    # tokens as a real judge call would; the answer itself stays a few tokens long.
+    probe_tokens = 16 if fam["workers"] == 1 else fam["max_tokens"]
+    body = {"model": model, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": probe_tokens, **fam["extra"]}
     for _ in range(4):
         try:
             r = httpx.post(f"{_judge_url()}/chat/completions", json=body, timeout=60,
@@ -202,11 +205,24 @@ def _trim_examples(metric, keep: int = 1):
     return metric
 
 
+# qwen on the free tier can only produce <1000 output tokens per call (OTPM limit), which is too
+# little for the statement-heavy metrics (faithfulness, recall, correctness) - it truncates.
+SHORT_OUTPUT_METRICS = {"answer_relevancy", "context_precision"}
+
+
+def _can_judge(model: str, metric: str) -> bool:
+    return metric in SHORT_OUTPUT_METRICS or _judge_family(model)["workers"] != 1
+
+
 def assign_judges(metrics: list[str], models: list[str]) -> dict[str, str]:
     load = {m: 0 for m in models}
     out = {}
     for met in sorted(metrics, key=lambda m: -WEIGHT[m]):
-        model = min(load, key=load.get)
+        able = [m for m in models if _can_judge(m, met)] or models
+        short = [m for m in able if _judge_family(m)["workers"] == 1]
+        # short-output metrics go to the output-limited model (qwen) when there is one: it has no
+        # reasoning tokens, so its daily quota goes much further; the rest go to the gpt-oss judges
+        model = min(short or able, key=lambda m: load[m])
         out[met] = model
         load[model] += WEIGHT[met]
     return out
@@ -272,7 +288,7 @@ def run_ragas(rows: list[dict], metrics: list[str], judges: list[str], workers: 
                 break
             part = todo[i:i + batch]
             res = evaluate(EvaluationDataset.from_list([s for _, s, _ in part]), metrics=[_metric(met)], llm=llm,
-                           embeddings=emb, run_config=RunConfig(max_workers=w, timeout=240, max_retries=6, max_wait=60),
+                           embeddings=emb, run_config=RunConfig(max_workers=w, timeout=240, max_retries=4, max_wait=60),
                            show_progress=False, raise_exceptions=False)
             df = res.to_pandas()
             col = [c for c in df.columns if c not in ("user_input", "response", "retrieved_contexts", "reference")][0]
@@ -284,6 +300,10 @@ def run_ragas(rows: list[dict], metrics: list[str], judges: list[str], workers: 
                         f.write(json.dumps({"id": q["id"], "metric": met, "key": k, "score": float(v), "judge": model}) + "\n")
                         ok += 1
             failed += len(part) - ok
+            if ok == 0:
+                out_of_quota[model] = "every call in the last batch failed (usually the daily token limit)"
+                print(f"[ragas] {met}: stopping - nothing in this batch could be scored with {model} (daily limit?). Rerun later.")
+                break
             left = len([t for t in eligible(met) if (t[2], met) not in cache])
             print(f"[ragas] {met}: {len(eligible(met)) - left}/{len(eligible(met))} done"
                   + (f" ({len(part) - ok} failed in this batch)" if ok < len(part) else ""))
