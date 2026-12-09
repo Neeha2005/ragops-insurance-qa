@@ -83,6 +83,34 @@ def select_questions(qs: list[dict], sample: int | None, limit: int | None) -> l
     return picked + neg
 
 
+def retrieve_only(client: httpx.Client, api: str, q: dict, args) -> dict:
+    """No LLM: retrieval + the gateway's first-stage (similarity threshold) abstention."""
+    payload = {"query": q["question"], "top_k": args.top_k, "rerank": args.rerank, "use_cache": False}
+    if args.collection:
+        payload["collection"] = args.collection
+    thr = args.threshold if args.threshold is not None else float(os.getenv("ABSTAIN_SCORE_THRESHOLD", "0.55"))
+    err = ""
+    for attempt in range(4):
+        t = time.perf_counter()
+        try:
+            r = client.post(f"{api}/retrieval/retrieve", json=payload)
+        except httpx.HTTPError as e:
+            err = str(e)
+        else:
+            wall = (time.perf_counter() - t) * 1000
+            if r.status_code == 200:
+                chunks = r.json()["chunks"]
+                top = max((c["score"] for c in chunks), default=0.0)
+                return {"answer": "", "abstained": top < thr, "contexts": [c["text"] for c in chunks],
+                        "retrieved": [{"doc_name": c["doc_name"], "page": c.get("page"), "score": c["score"]} for c in chunks],
+                        "client_latency_ms": wall, "timings_ms": {}, "usage": {}, "top_score": top}
+            err = f"HTTP {r.status_code}: {r.text[:200]}"
+            if r.status_code not in (429, 502, 503, 504):
+                break
+        time.sleep(min(2 ** attempt, 10))
+    return {"error": err, "answer": "", "abstained": False, "contexts": [], "retrieved": [], "timings_ms": {}, "usage": {}}
+
+
 def ask(client: httpx.Client, api: str, q: dict, args) -> dict:
     payload = {"question": q["question"], "top_k": args.top_k, "rerank": args.rerank, "use_cache": False}
     if args.collection:
@@ -346,6 +374,8 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=None, help="first N questions (debugging)")
     ap.add_argument("--sample", type=int, default=None, help="stratified sample of N answerable questions (+2 unanswerable, +2 irrelevant)")
     ap.add_argument("--no-ragas", action="store_true")
+    ap.add_argument("--retrieval-only", action="store_true",
+                    help="no LLM at all: retrieval metrics, similarity-threshold abstention and retrieval latency")
     ap.add_argument("--metrics", default=os.getenv("EVAL_METRICS", ",".join(ALL_METRICS)))
     ap.add_argument("--judge-models", default=os.getenv("JUDGE_MODELS", os.getenv("JUDGE_MODEL", "openai/gpt-oss-120b,qwen/qwen3.8-27b")))
     ap.add_argument("--judge-context-chars", type=int, default=int(os.getenv("JUDGE_CONTEXT_CHARS", "2500")), help="trim each context for the judge (0 = no trim)")
@@ -360,6 +390,9 @@ def main() -> int:
     out = pathlib.Path(args.out) / args.name
     out.mkdir(parents=True, exist_ok=True)
     cfg = {"collection": args.collection or "default", "top_k": args.top_k, "rerank": args.rerank, "threshold": args.threshold}
+    if args.retrieval_only:
+        cfg["retrieval_only"] = True
+        args.no_ragas = True
     cfg_hash = hashlib.sha1(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:10]
 
     saved = {}
@@ -376,6 +409,14 @@ def main() -> int:
             if q["id"] in saved:
                 rows.append({"q": q, "resp": saved[q["id"]]})
                 print(f"[{i:02d}/{len(qs)}] {q['category']:<12} saved")
+                continue
+            if args.retrieval_only:
+                resp = retrieve_only(c, args.api, q, args)
+                rows.append({"q": q, "resp": resp})
+                with ans_path.open("a") as f:
+                    f.write(json.dumps({"id": q["id"], "cfg": cfg_hash, "category": q["category"], "question": q["question"], "resp": resp}) + "\n")
+                status = "ERR" if resp.get("error") else ("ABSTAIN" if resp.get("abstained") else "ok")
+                print(f"[{i:02d}/{len(qs)}] {q['category']:<12} {status:<8} {resp.get('client_latency_ms', 0):7.0f} ms  {q['question'][:60]}")
                 continue
             resp = ask(c, args.api, q, args)
             try:
@@ -397,7 +438,7 @@ def main() -> int:
     lat = [r["resp"]["client_latency_ms"] for r in ok if "client_latency_ms" in r["resp"]]
     llm_lat = [r["resp"]["timings_ms"].get("llm") for r in ok if r["resp"].get("timings_ms", {}).get("llm")]
     summary = {
-        "name": args.name, "config": cfg, "n_questions": len(qs), "sampled": bool(args.sample), "n_errors": len(rows) - len(ok),
+        "name": args.name, "config": cfg, "retrieval_only": bool(args.retrieval_only), "n_questions": len(qs), "sampled": bool(args.sample), "n_errors": len(rows) - len(ok),
         "latency_ms": {"avg": statistics.mean(lat) if lat else None, "p50": pct(lat, 50), "p95": pct(lat, 95), "max": max(lat) if lat else None},
         "llm_latency_ms_avg": statistics.mean(llm_lat) if llm_lat else None,
         "tokens": {"input": sum(r["resp"].get("usage", {}).get("input_tokens", 0) for r in ok),

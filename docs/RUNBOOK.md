@@ -18,6 +18,19 @@ Commands work in **Command Prompt** and PowerShell (in PowerShell, type `curl.ex
 | 11 | Failure tests | ~5 min |
 | 12 | Report and push | 1–2 h |
 
+
+## Short on time? The fastest full path (Command Prompt)
+None of steps 2–4 use Groq tokens, so you can run them right away. Run them one after another, in the same window.
+1. Window 2: Ragas on the baseline (leave it running; rerun it later to add more scores; report whatever coverage you have):
+   `docker compose run --rm tools python eval/run_eval.py --name baseline --judge-models openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b`
+2. Parameter experiments with no LLM (chunk size, overlap, top-k, reranking; all 40 answerable questions), about 30–60 min, mostly indexing:
+   `docker compose run --rm tools python eval/experiments.py --retrieval-only`
+3. Load tests with the simulated LLM (1/2/4 replicas x 1–100 users), about 25 min:
+   `docker compose run --rm tools python loadtest/run_matrix.py --mode mock` then `docker compose run --rm tools python loadtest/plot.py --mode mock`
+4. Failure tests, about 10–15 min: `docker compose run --rm tools python scripts/failure_tests.py`
+5. Live Grafana URL: `docker compose --profile public up -d tunnel`, then `docker compose logs tunnel | findstr trycloudflare`
+6. Fill in docs\report.md from results\ (eval\baseline\summary.json, experiments.md, the load-test and failure-test files), then commit and push.
+
 ## 0. Prerequisites
 - Docker Desktop is running. In *Settings → Resources*, give it at least **6 GB** of memory and 4 CPUs.
 - Git. (Python is not needed: the scripts run in the tools container.)

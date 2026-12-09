@@ -68,6 +68,8 @@ def main() -> int:
     ap.add_argument("--only", default="")
     ap.add_argument("--skip-index", action="store_true")
     ap.add_argument("--no-ragas", action="store_true")
+    ap.add_argument("--retrieval-only", action="store_true",
+                    help="no LLM tokens at all: all 40 answerable questions, retrieval metrics + retrieval latency")
     ap.add_argument("--workers", default="2")
     ap.add_argument("--sample", default="20", help="answerable questions per config (0 = all 40)")
     ap.add_argument("--metrics", default="faithfulness,answer_relevancy,context_recall,answer_correctness",
@@ -89,7 +91,9 @@ def main() -> int:
         c = CONFIGS[n]
         cmd = [sys.executable, str(ROOT / "eval" / "run_eval.py"), "--name", n, "--collection", coll(c), "--top-k", str(c["k"]),
                "--workers", args.workers, "--metrics", args.metrics, "--out", str(ROOT / "results" / "eval_sweep")]
-        if args.sample and args.sample != "0":
+        if args.retrieval_only:
+            cmd.append("--retrieval-only")
+        elif args.sample and args.sample != "0":
             cmd += ["--sample", args.sample]
         if c["rerank"]:
             cmd.append("--rerank")
