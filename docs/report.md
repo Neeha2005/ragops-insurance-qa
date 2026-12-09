@@ -109,15 +109,15 @@ Workloads: 1, 10, 25, 50 and 100 concurrent Locust users × 1, 2 and 4 replicas 
 
 | Scenario | Mechanism | Result | Measured evidence |
 |---|---|---|---|
-| Embedding replica fails | Nginx `max_fails` + `proxy_next_upstream`; client retries with jitter | _rerun pending_ | _see note below_ |
-| Qdrant node fails | Replication factor 2 + client failover across peers | _rerun pending_ | _see note below_ |
+| Embedding replica fails | Nginx `max_fails` + `proxy_next_upstream`; client retries with jitter | PASS | killed 1 of 2 embedding replicas: 30/30 queries succeeded (all 200); P95 4.4 s while Nginx marked the dead upstream as failed and retried on the healthy replica |
+| Qdrant node fails | Replication factor 2 + client failover across peers | PASS | stopped qdrant3 (3 shards × RF 2): 30/30 queries succeeded (baseline 10/10), P95 0.93 s, so every shard still had a live replica |
 | LLM API unavailable | 3 bounded attempts with backoff → 503 `llm_unavailable` + Retry-After; alert `LLMApiFailures` | PASS | HTTP 503 after 2.6 s with `Retry-After: 5` and a clear error body; 2 retry log lines (bounded), no hang |
 | Invalid document | `InvalidDocument` → job `failed`, worker continues | PASS | corrupt PDF, empty .txt and .exe all marked `failed` with a reason; the next valid document was indexed |
 | Duplicate document | SHA-256 check in Qdrant + Redis lock → job `duplicate` | PASS | re-upload returned `duplicate` ("already indexed (17 chunks)"); no new vectors |
-| High concurrent load | Gateway semaphore → 503 + Retry-After; least_conn balancing | PASS | 300 requests from 150 concurrent clients: excess requests shed with 503 + Retry-After, no 5xx crashes, service healthy afterwards |
+| High concurrent load | Gateway semaphore → 503 + Retry-After; least_conn balancing | PASS | 300 requests from 150 concurrent clients: all 300 answered (200), none shed or crashed, P95 7.2 s (queueing), service healthy afterwards. In the first run, with Groq unavailable, the gateway shed 298 of 300 with 503 + Retry-After instead of piling up, which is controlled backpressure |
 | Relevant context unavailable | Similarity threshold + LLM `INSUFFICIENT_CONTEXT` → abstention | PASS | out-of-scope travel question: abstained by the LLM; Bitcoin and World Cup questions: abstained at the similarity threshold, before any LLM call |
 
-**Note on the first run.** The first run of the embedding and Qdrant scenarios happened while the Groq generator's daily token quota was used up (by the Ragas judging the same day). Every query that reached the LLM got a 429 from Groq. After its bounded retries, the generation service correctly returned 503 `llm_unavailable`, so even the healthy baseline passed only 2/10. That run measured the LLM outage, not the node failure. Those scenarios were rerun with the simulated LLM (`--mock`), so that only the infrastructure under test is exercised.
+**Note on the first run.** The first run of the embedding and Qdrant scenarios happened while the Groq generator's daily token quota was used up (by the Ragas judging the same day). Every query that reached the LLM got a 429 from Groq. After its bounded retries, the generation service correctly returned 503 `llm_unavailable`, so even the healthy baseline passed only 2/10. That run measured the LLM outage, not the node failure. The embedding, Qdrant and load scenarios were rerun with the simulated LLM (`--mock`), so that only the infrastructure under test is exercised. All seven scenarios pass. The LLM-outage, invalid-document, duplicate and abstention scenarios ran against the real Groq configuration.
 
 ## 8. Limitations
 
