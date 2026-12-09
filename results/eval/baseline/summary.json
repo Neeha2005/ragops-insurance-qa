@@ -1,0 +1,84 @@
+{
+  "name": "baseline",
+  "config": {
+    "collection": "default",
+    "top_k": 5,
+    "rerank": false,
+    "threshold": null
+  },
+  "n_questions": 50,
+  "sampled": false,
+  "n_errors": 0,
+  "latency_ms": {
+    "avg": 5524.730203500346,
+    "p50": 4940.229078998527,
+    "p95": 17328.837195999993,
+    "max": 17806.474100000003
+  },
+  "llm_latency_ms_avg": 6034.508,
+  "tokens": {
+    "input": 132594,
+    "output": 5431
+  },
+  "cost_usd": 0.007064179999999998,
+  "abstention": {
+    "correct_abstention_unanswerable": 1.0,
+    "correct_abstention_irrelevant": 1.0,
+    "false_abstention_answerable": 0.225
+  },
+  "retrieval": {
+    "doc_hit_rate": 0.95,
+    "page_hit_rate": 0.75,
+    "page_mrr": 0.4391666666666666,
+    "page_precision_at_k": 0.21500000000000002
+  },
+  "ragas": {
+    "overall": {
+      "faithfulness": 0.8431372549019608,
+      "answer_relevancy": 0.9155637753531022,
+      "context_precision": 0.5145833332917709,
+      "context_recall": 0.8529411764705882,
+      "answer_correctness": null
+    },
+    "coverage": {
+      "faithfulness": "17/31",
+      "answer_relevancy": "31/31",
+      "context_precision": "8/40",
+      "context_recall": "17/40",
+      "answer_correctness": "0/40"
+    },
+    "complete": false,
+    "out_of_quota": {
+      "openai/gpt-oss-20b": "Rate limit reached for model `openai/gpt-oss-20b` in organization `org_01jtndsty1fj4a2scr5eq8fewz` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 199922, Requested 91. Please try again in 5.616s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing"
+    },
+    "note": "faithfulness and answer_relevancy are scored on answered (non-abstained) questions only",
+    "by_category": {
+      "simple": {
+        "answer_relevancy": 0.9167089920875388,
+        "context_precision": 0.5145833332917709,
+        "context_recall": 0.8333333333333334,
+        "faithfulness": 0.8541666666666666
+      },
+      "complex": {
+        "faithfulness": 0.7777777777777778,
+        "answer_relevancy": 0.8854808905638183,
+        "context_recall": 1.0
+      },
+      "cross": {
+        "answer_relevancy": 0.9446061563396566,
+        "faithfulness": 0.875
+      },
+      "exclusion": {
+        "answer_relevancy": 0.942765061898619
+      }
+    },
+    "judges": {
+      "context_precision": "openai/gpt-oss-120b",
+      "faithfulness": "qwen/qwen3.8-27b",
+      "context_recall": "openai/gpt-oss-20b",
+      "answer_correctness": "openai/gpt-oss-20b",
+      "answer_relevancy": "qwen/qwen3.8-27b"
+    },
+    "judge_context_chars": 2500
+  }
+}

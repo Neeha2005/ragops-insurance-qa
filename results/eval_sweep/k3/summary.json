@@ -1,0 +1,37 @@
+{
+  "name": "k3",
+  "config": {
+    "collection": "policies_c512_o10",
+    "top_k": 3,
+    "rerank": false,
+    "threshold": null,
+    "retrieval_only": true
+  },
+  "retrieval_only": true,
+  "n_questions": 50,
+  "sampled": false,
+  "n_errors": 0,
+  "latency_ms": {
+    "avg": 36.26851579938375,
+    "p50": 34.468006997485645,
+    "p95": 47.632454999984475,
+    "max": 51.40144499819144
+  },
+  "llm_latency_ms_avg": null,
+  "tokens": {
+    "input": 0,
+    "output": 0
+  },
+  "cost_usd": 0,
+  "abstention": {
+    "correct_abstention_unanswerable": 0.0,
+    "correct_abstention_irrelevant": 1.0,
+    "false_abstention_answerable": 0.0
+  },
+  "retrieval": {
+    "doc_hit_rate": 0.775,
+    "page_hit_rate": 0.575,
+    "page_mrr": 0.4041666666666667,
+    "page_precision_at_k": 0.23333333333333334
+  }
+}

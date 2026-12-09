@@ -1,0 +1,37 @@
+{
+  "name": "rerank",
+  "config": {
+    "collection": "policies_c512_o10",
+    "top_k": 5,
+    "rerank": true,
+    "threshold": null,
+    "retrieval_only": true
+  },
+  "retrieval_only": true,
+  "n_questions": 50,
+  "sampled": false,
+  "n_errors": 50,
+  "latency_ms": {
+    "avg": null,
+    "p50": null,
+    "p95": null,
+    "max": null
+  },
+  "llm_latency_ms_avg": null,
+  "tokens": {
+    "input": 0,
+    "output": 0
+  },
+  "cost_usd": 0,
+  "abstention": {
+    "correct_abstention_unanswerable": null,
+    "correct_abstention_irrelevant": null,
+    "false_abstention_answerable": null
+  },
+  "retrieval": {
+    "doc_hit_rate": 0.0,
+    "page_hit_rate": 0.0,
+    "page_mrr": 0.0,
+    "page_precision_at_k": 0.0
+  }
+}

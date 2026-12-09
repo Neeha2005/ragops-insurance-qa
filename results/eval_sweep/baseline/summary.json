@@ -1,0 +1,37 @@
+{
+  "name": "baseline",
+  "config": {
+    "collection": "policies_c512_o10",
+    "top_k": 5,
+    "rerank": false,
+    "threshold": null,
+    "retrieval_only": true
+  },
+  "retrieval_only": true,
+  "n_questions": 50,
+  "sampled": false,
+  "n_errors": 0,
+  "latency_ms": {
+    "avg": 37.90625845962495,
+    "p50": 35.25114600051893,
+    "p95": 51.01647999981651,
+    "max": 107.77195199989364
+  },
+  "llm_latency_ms_avg": null,
+  "tokens": {
+    "input": 0,
+    "output": 0
+  },
+  "cost_usd": 0,
+  "abstention": {
+    "correct_abstention_unanswerable": 0.0,
+    "correct_abstention_irrelevant": 1.0,
+    "false_abstention_answerable": 0.0
+  },
+  "retrieval": {
+    "doc_hit_rate": 0.775,
+    "page_hit_rate": 0.725,
+    "page_mrr": 0.4416666666666667,
+    "page_precision_at_k": 0.21500000000000008
+  }
+}
