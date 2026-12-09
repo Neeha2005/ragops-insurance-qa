@@ -88,20 +88,33 @@ Coverage is partial because each Groq model allows 200K tokens per rolling 24 h 
 * **Abstention is safe but too cautious.** All unanswerable and irrelevant questions were refused (irrelevant ones by the similarity threshold, before any LLM call, which costs no tokens). But 9 of 40 answerable questions (22.5 %) were also refused, including several cross-document and exclusion questions. There the answer is spread over several policies and the LLM, told to answer only from context, returned `INSUFFICIENT_CONTEXT`. This is the main quality weakness. Remedies: a larger k for multi-policy questions, query decomposition per policy, or a softer prompt that allows partial answers.
 * **Latency is dominated by the LLM API.** Retrieval takes well under a second (see the load tests). The P95 of 17 s comes from Groq free-tier queueing and from our bounded retries on 429s.
 
-### 5.2 Parameter experiments
+### 5.2 Parameter experiments (retrieval-only sweep)
 
-*Pending: paste `results/experiments.md` and the two charts here.*
+Because of the free-tier quota, the sweep is retrieval-only. It uses all 40 answerable questions plus 10 negatives per configuration and makes no LLM calls. One factor is changed at a time around the baseline (chunk 512, overlap 10 %, k = 5). Each chunking variant has its own Qdrant collection. Page precision@k (share of retrieved chunks that come from a reference page) is a deterministic stand-in for Ragas context precision; page hit@k approximates context recall. Full Ragas scores were computed for the baseline only (5.1). Source: [results/experiments.md](../results/experiments.md).
 
-Because of the free-tier quota, the parameter sweep is retrieval-only. It uses all 40 answerable questions per configuration and makes no LLM calls. It compares chunk size (256/512/1024), overlap (0/10/20 %), top-k (3/5/10) and reranking on/off, using doc/page hit@k, page MRR, page precision@k (a deterministic stand-in for context precision), similarity-threshold abstention and retrieval latency. Full Ragas scores were computed for the baseline only.
+| Config | Chunk | Overlap | k | Doc hit@k | Page hit@k | Page MRR | Page precision@k | Avg retrieval latency (ms) | P95 (ms) |
+|---|---|---|---|---|---|---|---|---|---|
+| baseline | 512 | 10 % | 5 | 0.78 | 0.73 | 0.44 | 0.22 | 38 | 51 |
+| c256 | 256 | 10 % | 5 | 0.80 | **0.75** | **0.52** | **0.29** | 35 | 42 |
+| c1024 | 1024 | 10 % | 5 | 0.83 | 0.68 | 0.46 | 0.20 | 34 | 49 |
+| o0 | 512 | 0 % | 5 | 0.80 | 0.63 | 0.41 | 0.20 | 40 | 53 |
+| o20 | 512 | 20 % | 5 | 0.80 | 0.70 | 0.44 | 0.22 | 35 | 47 |
+| k3 | 512 | 10 % | 3 | 0.78 | 0.58 | 0.40 | 0.23 | 36 | 48 |
+| k10 | 512 | 10 % | 10 | 0.83 | **0.75** | 0.44 | 0.16 | 36 | 47 |
+| rerank | 512 | 10 % | 5 | _rerun pending_ | | | | | |
 
-Points to discuss for 5.2:
+![Retrieval quality per configuration](../results/experiments_quality.png)
 
-* **Chunk size.** Small chunks (256) tend to raise context precision but lower recall for conditional and cross-document questions. Large chunks (1024) do the opposite, use more prompt tokens and cost more, and are **truncated to 512 tokens by the embedding model**, so their vectors only represent the first half.
-* **Overlap.** It mainly helps when clauses span chunk boundaries (lists of exclusions, depreciation tables), at the cost of more chunks and storage.
-* **Top-k.** Higher k usually raises recall and correctness on cross-document questions, but adds input tokens and LLM latency and can lower faithfulness and precision because of distracting context.
-* **Reranking** should raise precision at the same k, at the cost of extra CPU latency per query in the retrieval service.
-* **Quality vs cost:** compare input tokens and cost per configuration (Groq list price for openai/gpt-oss-20b was used for estimates).
-* **Abstention:** report correct-abstention on unanswerable and irrelevant questions, false-abstention on answerable ones, and how the threshold (0.55) was chosen.
+Note: in the sweep collections, 1 of the 5 policy PDFs failed to index, so absolute doc hit rates are lower than in the default collection (0.78 vs 0.95 for the same settings). All sweep configurations miss the same document, so the comparison between them stays fair.
+
+**Findings**
+
+* **Chunk size: smaller chunks rank better.** 256-token chunks give the best page MRR (0.52 vs 0.44, +18 %) and page precision (0.29 vs 0.22, +33 %) at the same page hit rate. Policy clauses are short, so a small chunk is "about" one clause and its vector is sharper. 1024-token chunks find more documents (0.83) but fewer of the right pages (0.68) and have the lowest precision (0.20). They also exceed bge-small's 512-token window, so half of each chunk is never embedded. Small chunks also mean less prompt text per retrieved chunk, which lowers LLM cost.
+* **Overlap: some helps, more doesn't.** With no overlap, page hit drops from 0.73 to 0.63, because clauses and exclusion lists that cross a chunk boundary get split. 20 % overlap is no better than 10 % (0.70) and stores more chunks, so 10 % is the sweet spot.
+* **Top-k: diminishing returns.** Going from k = 3 to 5 raises page hit from 0.58 to 0.73. k = 10 adds only 0.02 more, while precision falls to 0.16 (most of the extra chunks are distractors) and the prompt doubles in size. k = 5 is the best trade-off. Cross-document questions are the case that benefits from a larger k.
+* **Latency is not a factor.** All retrieval configurations take 34–40 ms on average (P95 under 55 ms). End-to-end latency is dominated by the LLM call (about 6 s on the Groq free tier, see 5.1), so the choice should be made on quality and prompt cost.
+* **Abstention:** the similarity threshold (0.55) rejected all 10 irrelevant questions and no answerable ones in every configuration. Unanswerable but on-topic questions (for example premium amounts) pass the threshold by design, and are refused by the LLM instead (5/5 in the end-to-end baseline).
+* **Recommended configuration:** 256-token chunks, 10 % overlap, k = 5.
 
 ## 6. Load testing and scalability
 
