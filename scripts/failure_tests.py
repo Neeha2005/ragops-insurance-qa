@@ -5,6 +5,10 @@ results/failure_tests.md with PASS/FAIL and measured evidence.
 
   python scripts/failure_tests.py            # all scenarios
   python scripts/failure_tests.py --only llm,dup
+  python scripts/failure_tests.py --only embedding,qdrant,load --mock   # simulated LLM
+--mock runs the scenarios with the simulated LLM, so that a used-up Groq quota
+(429 -> 503) is not mistaken for an infrastructure failure. Re-running some
+scenarios keeps the other rows already in results/failure_tests.md.
 Scenarios: embedding, qdrant, llm, invalid, dup, load, abstain
 """
 from __future__ import annotations
@@ -25,6 +29,7 @@ API = os.getenv("RAG_API", "http://localhost:8080")
 INGEST = os.getenv("INGEST_API", "http://localhost:8001")
 Q = "What risks are covered under the motor insurance policy?"
 results: list[dict] = []
+GEN_ENV: dict = {}  # generation settings to restore after the LLM-outage scenario
 
 
 def dc(*args: str, env: dict | None = None) -> str:
@@ -77,7 +82,7 @@ def t_embedding() -> None:
     time.sleep(1)
     b = burst(30)
     subprocess.run(["docker", "start", victim], capture_output=True)
-    record("Embedding replica fails", "Route requests to available replicas",
+    record("Embedding replica fails" + MODE_TAG(), "Route requests to available replicas",
            b["ok"] == b["n"], f"killed 1 of {len(ids)} embedding replicas; {b['ok']}/{b['n']} queries succeeded, codes={b['codes']}, p95={b['p95_ms']} ms")
 
 
@@ -87,7 +92,7 @@ def t_qdrant() -> None:
     time.sleep(3)
     b = burst(30)
     dc("start", "qdrant3")
-    record("Qdrant node fails", "Continue retrieval where replication permits",
+    record("Qdrant node fails" + MODE_TAG(), "Continue retrieval where replication permits",
            b["ok"] == b["n"], f"stopped qdrant3 (3 shards x RF 2); {b['ok']}/{b['n']} queries succeeded (baseline {before['ok']}/{before['n']}), p95={b['p95_ms']} ms")
 
 
@@ -102,7 +107,7 @@ def t_llm() -> None:
     body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
     logs = dc("logs", "--since", "2m", "generation")
     retries = logs.count('"llm retry"')
-    dc("up", "-d", "--no-build", "--no-deps", "generation")  # restore configuration from .env
+    dc("up", "-d", "--no-build", "--no-deps", "generation", env=GEN_ENV)  # restore previous configuration
     wait_ready()
     record("LLM API unavailable", "Bounded retries and graceful error response",
            r.status_code == 503 and "error" in body and el < 60000,
@@ -144,6 +149,10 @@ def t_dup() -> None:
            f"first upload: {j1['status']}; second upload: {j2['status']} ({j2.get('result', '')[:90]})")
 
 
+def MODE_TAG() -> str:
+    return " (simulated LLM)" if GEN_ENV.get("LLM_MODE") == "mock" else ""
+
+
 def t_load() -> None:
     b = burst(300, workers=150)
     codes = b["codes"]
@@ -151,7 +160,7 @@ def t_load() -> None:
     crashed = codes.get("0", 0) + codes.get("500", 0) + codes.get("502", 0)
     wait_ready()
     still_up = httpx.get(f"{API}/health", timeout=5).status_code == 200
-    record("High concurrent load", "Load balancing or controlled backpressure", crashed == 0 and still_up,
+    record("High concurrent load" + MODE_TAG(), "Load balancing or controlled backpressure", crashed == 0 and still_up,
            f"300 requests from 150 concurrent clients: codes={codes} (503 = shed with Retry-After: {shed}), p95={b['p95_ms']} ms, service healthy afterwards={still_up}")
 
 
@@ -168,7 +177,13 @@ TESTS = {"embedding": t_embedding, "qdrant": t_qdrant, "llm": t_llm, "invalid": 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="")
+    ap.add_argument("--mock", action="store_true", help="use the simulated LLM (Groq quota independent)")
     args = ap.parse_args()
+    if args.mock:
+        GEN_ENV["LLM_MODE"] = "mock"
+        print("switching generation to the simulated LLM ...")
+        dc("up", "-d", "--no-build", "--no-deps", "generation", env=GEN_ENV)
+        time.sleep(5)
     wait_ready()
     for name, fn in TESTS.items():
         if args.only and name not in args.only.split(","):
@@ -178,8 +193,25 @@ def main() -> int:
         except Exception as e:  # noqa: BLE001
             record(name, "-", False, f"test error: {type(e).__name__}: {e}")
         wait_ready()
+    if args.mock:
+        print("switching generation back to the settings in .env ...")
+        GEN_ENV.clear()
+        dc("up", "-d", "--no-build", "--no-deps", "generation")
+        wait_ready()
     out = ROOT / "results" / "failure_tests.md"
     out.parent.mkdir(exist_ok=True)
+    order = ["Embedding replica fails", "Qdrant node fails", "LLM API unavailable", "Invalid document uploaded",
+             "Duplicate document uploaded", "High concurrent load", "Relevant context unavailable"]
+    new = {r["scenario"].replace(" (simulated LLM)", ""): r for r in results}
+    if out.exists():  # keep rows of scenarios not re-run this time
+        for line in out.read_text().splitlines():
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) == 4 and cells[2] in ("PASS", "FAIL"):
+                base = cells[0].replace(" (simulated LLM)", "")
+                if base not in new:
+                    new[base] = {"scenario": cells[0], "expected": cells[1], "result": cells[2], "evidence": cells[3]}
+    results[:] = sorted(new.values(), key=lambda r: order.index(r["scenario"].replace(" (simulated LLM)", ""))
+                        if r["scenario"].replace(" (simulated LLM)", "") in order else 99)
     lines = ["# Reliability and fault-tolerance test results", "", f"Run at {time.strftime('%Y-%m-%d %H:%M:%S')}", "",
              "| Scenario | Expected behaviour | Result | Evidence |", "|---|---|---|---|"]
     lines += [f"| {r['scenario']} | {r['expected']} | {r['result']} | {r['evidence'].replace('|', '/')} |" for r in results]

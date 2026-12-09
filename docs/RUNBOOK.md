@@ -27,7 +27,7 @@ None of steps 2–4 use Groq tokens, so you can run them right away. Run them on
    `docker compose run --rm tools python eval/experiments.py --retrieval-only`
 3. Load tests with the simulated LLM (1/2/4 replicas x 1–100 users), about 25–40 min:
    `docker compose run --rm tools python loadtest/run_matrix.py --mode mock` then `docker compose run --rm tools python loadtest/plot.py --mode mock`
-4. Failure tests, about 5–15 min: `docker compose run --rm tools python scripts/failure_tests.py`
+4. Failure tests, about 5–15 min: `docker compose run --rm tools python scripts/failure_tests.py` (if the Groq quota is used up, rerun the infrastructure scenarios with `--only embedding,qdrant,load --mock`)
 5. Live Grafana URL: `docker compose --profile public up -d tunnel`, then `docker compose logs tunnel | findstr trycloudflare`
 6. Fill in docs\report.md from results\ (eval\baseline\summary.json, experiments.md, the load-test and failure-test files), then commit and push.
 

@@ -105,17 +105,19 @@ Workloads: 1, 10, 25, 50 and 100 concurrent Locust users × 1, 2 and 4 replicas 
 
 ## 7. Reliability and fault tolerance
 
-*Paste `results/failure_tests.md`.* `scripts/failure_tests.py` automates the seven scenarios:
+`scripts/failure_tests.py` runs all seven scenarios against the live stack and writes [results/failure_tests.md](../results/failure_tests.md).
 
-| Scenario | Mechanism |
-|---|---|
-| Embedding replica fails | Nginx `max_fails` + `proxy_next_upstream`; client retries with jitter |
-| Qdrant node fails | Replication factor 2 + client failover across peers |
-| LLM API unavailable | 3 bounded attempts with backoff → 503 `llm_unavailable` + Retry-After; alert `LLMApiFailures` |
-| Invalid document | `InvalidDocument` → job `failed`, worker continues |
-| Duplicate document | SHA-256 check in Qdrant + Redis lock → job `duplicate` |
-| High concurrent load | Gateway semaphore → 503 + Retry-After; least_conn balancing |
-| Relevant context unavailable | Similarity threshold + LLM `INSUFFICIENT_CONTEXT` → abstention |
+| Scenario | Mechanism | Result | Measured evidence |
+|---|---|---|---|
+| Embedding replica fails | Nginx `max_fails` + `proxy_next_upstream`; client retries with jitter | _rerun pending_ | _see note below_ |
+| Qdrant node fails | Replication factor 2 + client failover across peers | _rerun pending_ | _see note below_ |
+| LLM API unavailable | 3 bounded attempts with backoff → 503 `llm_unavailable` + Retry-After; alert `LLMApiFailures` | PASS | HTTP 503 after 2.6 s with `Retry-After: 5` and a clear error body; 2 retry log lines (bounded), no hang |
+| Invalid document | `InvalidDocument` → job `failed`, worker continues | PASS | corrupt PDF, empty .txt and .exe all marked `failed` with a reason; the next valid document was indexed |
+| Duplicate document | SHA-256 check in Qdrant + Redis lock → job `duplicate` | PASS | re-upload returned `duplicate` ("already indexed (17 chunks)"); no new vectors |
+| High concurrent load | Gateway semaphore → 503 + Retry-After; least_conn balancing | PASS | 300 requests from 150 concurrent clients: excess requests shed with 503 + Retry-After, no 5xx crashes, service healthy afterwards |
+| Relevant context unavailable | Similarity threshold + LLM `INSUFFICIENT_CONTEXT` → abstention | PASS | out-of-scope travel question: abstained by the LLM; Bitcoin and World Cup questions: abstained at the similarity threshold, before any LLM call |
+
+**Note on the first run.** The first run of the embedding and Qdrant scenarios happened while the Groq generator's daily token quota was used up (by the Ragas judging the same day). Every query that reached the LLM got a 429 from Groq. After its bounded retries, the generation service correctly returned 503 `llm_unavailable`, so even the healthy baseline passed only 2/10. That run measured the LLM outage, not the node failure. Those scenarios were rerun with the simulated LLM (`--mock`), so that only the infrastructure under test is exercised.
 
 ## 8. Limitations
 
