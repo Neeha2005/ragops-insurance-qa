@@ -81,10 +81,13 @@ Open `eval\build_questions.py`. For each answerable question, check the answer a
 ```
 docker compose run --rm tools python eval/run_eval.py --name baseline --workers 2
 ```
-**Free-tier budget.** Groq gives each model 200K tokens/day. The generator (`openai/gpt-oss-20b`) and the two judges (`openai/gpt-oss-120b`, `qwen/qwen3.8-27b`) each have their own quota, and the script spreads the metrics over the two judges. A full baseline uses roughly 130–150K generator tokens and 150–180K per judge, so it usually fits in one day, possibly two.
-**Resumable.** Answers and every finished (question, metric) score are saved. If you hit a 429 "tokens per day" error, wait or come back the next day and run **the same command** again; it only scores what's missing. `summary.json` shows `coverage` per metric (e.g. `40/40`).
+**Free-tier budget.** Groq gives each model 200K tokens/day. The generator (`openai/gpt-oss-20b`) and the two judges (`openai/gpt-oss-120b`, `qwen/qwen3.8-27b`) each have their own quota, and the script spreads the metrics over the judges. Judging the full baseline needs roughly 300K tokens per judge, so it takes **about 2 days** on the free tier. qwen also has a 1,000 output-tokens-per-minute limit, so its metrics run one call at a time (slow but unattended).
+**Resumable.** Answers and every finished (question, metric) score are saved after each batch of 8. Before each batch the judge is checked; when its daily quota is used up, that metric stops at once with Groq's "try again in ..." message and the others continue. Run **the same command** again later; it only scores what's missing. `summary.json` shows `coverage` per metric and `"complete": true` when everything is scored.
+- Faster: once the baseline answers are saved, the generator quota is free that day, so you can add it as a third judge by appending `--judge-models openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b` to the command. This usually finishes the baseline in one day. Mention in the report that gpt-oss-20b judged some metrics on its own answers.
+- Faithfulness and answer relevancy are scored on answered questions only; abstentions are reported as `false_abstention_answerable`.
 - If many answerable questions abstain (`false_abstention_answerable` is high), lower `ABSTAIN_SCORE_THRESHOLD` in `.env` (e.g. 0.45), run `docker compose up -d gateway`, and re-run with `--fresh`.
 - If `qwen/qwen3.8-27b` isn't available on your account, set `JUDGE_MODELS=openai/gpt-oss-120b` in `.env`.
+- To see Groq's remaining quota per model: https://console.groq.com/settings/limits
 
 ## 9. Experiments (chunk size, overlap, top-k, reranking)
 The sweep uses a stratified sample of 20 answerable questions (+4 negatives) and 4 Ragas metrics per config. LLM context precision is replaced by the free page-level precision@k. That is about 60–130K generator tokens and about 60K per judge per config, so plan **2–3 configs per day** (the generator quota is the bottleneck).

@@ -11,9 +11,14 @@
    answer_relevancy, context_precision, context_recall, answer_correctness.
    - each metric runs as its own pass, on its own judge model (spread over
      JUDGE_MODELS so each model's daily token quota is used separately)
-   - judge contexts are trimmed (--judge-context-chars) to cut tokens
+   - judge contexts are trimmed (--judge-context-chars) and Ragas few-shot
+     examples are cut to one per prompt, to save tokens
+   - judging runs in small batches; before each batch the judge is probed and
+     the metric is skipped as soon as the judge's daily quota is used up
    - every finished (question, metric) score is cached; a rerun only scores
      what is missing (e.g. the next day after hitting a daily limit)
+   - faithfulness / answer_relevancy are scored on answered questions only
+     (an abstention has no claims to check); abstention is reported separately
 
 Usage:
   python eval/run_eval.py --name baseline
@@ -37,8 +42,9 @@ import httpx
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALL_METRICS = ["faithfulness", "answer_relevancy", "context_precision", "context_recall", "answer_correctness"]
-# relative judge cost -> used to balance metrics over judge models
-WEIGHT = {"faithfulness": 3, "context_precision": 3, "context_recall": 2, "answer_correctness": 2, "answer_relevancy": 1}
+# relative judge token cost per sample -> used to balance metrics over judge models
+WEIGHT = {"context_precision": 6, "faithfulness": 4, "context_recall": 3, "answer_correctness": 2, "answer_relevancy": 1}
+ANSWERED_ONLY = {"faithfulness", "answer_relevancy"}  # meaningless on an abstention
 
 
 def load_env() -> None:
@@ -123,22 +129,77 @@ def retrieval_metrics(rows: list[dict]) -> dict:
 
 
 # ----------------------------------------------------------------- Ragas
+def _judge_family(model: str) -> dict:
+    """Per-model request settings. qwen on the Groq free tier allows only 1000 output
+    tokens per minute, so its max_tokens must stay below that and calls run one at a time."""
+    if "gpt-oss" in model:
+        return {"extra": {"reasoning_effort": "low", "include_reasoning": False}, "max_tokens": 2048, "workers": None}
+    if "qwen" in model:
+        return {"extra": {"reasoning_effort": "none", "reasoning_format": "hidden"}, "max_tokens": 900, "workers": 1}
+    return {"extra": {}, "max_tokens": 1024, "workers": None}
+
+
+def _judge_url() -> str:
+    return os.getenv("JUDGE_BASE_URL", "https://api.groq.com/openai/v1")
+
+
+def _judge_key() -> str | None:
+    return os.getenv("JUDGE_API_KEY") or os.getenv("GROQ_API_KEY")
+
+
 def _judge_llm(model: str):
     from langchain_openai import ChatOpenAI
     from ragas.llms import LangchainLLMWrapper
 
-    # keep judge reasoning short / hidden so it doesn't burn the token quota
-    if "gpt-oss" in model:
-        extra = {"reasoning_effort": "low", "include_reasoning": False}
-    elif "qwen" in model:
-        extra = {"reasoning_effort": "none", "reasoning_format": "hidden"}
-    else:
-        extra = {}
+    fam = _judge_family(model)
     return LangchainLLMWrapper(ChatOpenAI(
-        model=model, base_url=os.getenv("JUDGE_BASE_URL", "https://api.groq.com/openai/v1"),
-        api_key=os.getenv("JUDGE_API_KEY") or os.getenv("GROQ_API_KEY"), temperature=0,
-        max_retries=2, timeout=120, extra_body=extra or None,
+        model=model, base_url=_judge_url(), api_key=_judge_key(), temperature=0,
+        max_tokens=int(os.getenv("JUDGE_MAX_TOKENS") or fam["max_tokens"]),
+        max_retries=2, timeout=180, extra_body=fam["extra"] or None,
     ))
+
+
+def judge_quota(model: str) -> str | None:
+    """Tiny probe call. Returns None if the judge can be used now, or Groq's message
+    if its daily quota is used up. Waits out per-minute limits."""
+    fam = _judge_family(model)
+    body = {"model": model, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 16, **fam["extra"]}
+    for _ in range(4):
+        try:
+            r = httpx.post(f"{_judge_url()}/chat/completions", json=body, timeout=60,
+                           headers={"Authorization": f"Bearer {_judge_key()}"})
+        except httpx.HTTPError as e:
+            return f"cannot reach judge API: {e}"
+        if r.status_code < 400:
+            return None
+        msg = r.text
+        try:
+            msg = r.json()["error"]["message"]
+        except Exception:  # noqa: BLE001
+            pass
+        if r.status_code == 429 and "per day" not in msg:
+            try:
+                wait = float(r.headers.get("retry-after") or 20)
+            except ValueError:
+                wait = 20
+            time.sleep(min(wait, 60))
+            continue
+        if r.status_code == 400 and "max_tokens" in msg:
+            return None  # probe too small for a reasoning model - quota is fine
+        return msg
+    return None
+
+
+def _trim_examples(metric, keep: int = 1):
+    """Ragas prompts carry 1-3 long few-shot examples; one is enough and saves tokens."""
+    try:
+        prompts = metric.get_prompts()
+        for p in prompts.values():
+            p.examples = p.examples[:keep]
+        metric.set_prompts(**prompts)
+    except Exception:  # noqa: BLE001
+        pass
+    return metric
 
 
 def assign_judges(metrics: list[str], models: list[str]) -> dict[str, str]:
@@ -154,14 +215,15 @@ def assign_judges(metrics: list[str], models: list[str]) -> dict[str, str]:
 def _metric(name: str):
     from ragas.metrics import AnswerCorrectness, Faithfulness, LLMContextPrecisionWithReference, LLMContextRecall, ResponseRelevancy
 
-    return {
+    return _trim_examples({
         "faithfulness": Faithfulness, "answer_relevancy": lambda: ResponseRelevancy(strictness=1),
         "context_precision": LLMContextPrecisionWithReference, "context_recall": LLMContextRecall,
         "answer_correctness": AnswerCorrectness,
-    }[name]()
+    }[name]())
 
 
-def run_ragas(rows: list[dict], metrics: list[str], judges: list[str], workers: int, ctx_chars: int, cache_path: pathlib.Path):
+def run_ragas(rows: list[dict], metrics: list[str], judges: list[str], workers: int, ctx_chars: int,
+              cache_path: pathlib.Path, batch: int = 8):
     from langchain_community.embeddings import FastEmbedEmbeddings
     from ragas import EvaluationDataset, RunConfig, evaluate
     from ragas.embeddings import LangchainEmbeddingsWrapper
@@ -174,44 +236,66 @@ def run_ragas(rows: list[dict], metrics: list[str], judges: list[str], workers: 
 
     samples = []
     for r in rows:
-        ctxs = [c[:ctx_chars] for c in (r["resp"].get("contexts") or [])] or [""]
+        ctxs = [c[:ctx_chars] if ctx_chars else c for c in (r["resp"].get("contexts") or [])] or [""]
         s = {"user_input": r["q"]["question"], "response": r["resp"].get("answer", ""),
              "retrieved_contexts": ctxs, "reference": r["q"]["reference_answer"]}
         key = hashlib.sha1(json.dumps(s, sort_keys=True).encode()).hexdigest()
-        samples.append((r["q"], s, key))
+        samples.append((r["q"], s, key, bool(r["resp"].get("abstained"))))
+
+    def eligible(met):
+        return [(q, s, k) for q, s, k, abst in samples if not (abst and met in ANSWERED_ONLY)]
 
     emb = None
     if {"answer_relevancy", "answer_correctness"} & set(metrics):  # only these need embeddings
         emb = LangchainEmbeddingsWrapper(FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5", cache_dir=os.getenv("FASTEMBED_CACHE_PATH")))
     plan = assign_judges(metrics, judges)
     print("judge assignment:", plan)
+    out_of_quota: dict[str, str] = {}
     for met in metrics:
-        todo = [(q, s, k) for q, s, k in samples if (k, met) not in cache]
+        model = plan[met]
+        todo = [t for t in eligible(met) if (t[2], met) not in cache]
         if not todo:
-            print(f"[ragas] {met}: all {len(samples)} cached")
+            print(f"[ragas] {met}: all {len(eligible(met))} done")
             continue
-        print(f"[ragas] {met}: scoring {len(todo)} samples with {plan[met]} ({len(samples) - len(todo)} cached)")
-        res = evaluate(EvaluationDataset.from_list([s for _, s, _ in todo]), metrics=[_metric(met)], llm=_judge_llm(plan[met]),
-                       embeddings=emb, run_config=RunConfig(max_workers=workers, timeout=180, max_retries=3, max_wait=20),
-                       show_progress=True, raise_exceptions=False)
-        col = [c for c in res.to_pandas().columns if c not in ("user_input", "response", "retrieved_contexts", "reference")][0]
-        scores = list(res.to_pandas()[col])
-        ok = 0
-        with cache_path.open("a") as f:
-            for (q, _, k), v in zip(todo, scores):
-                if v is not None and not (isinstance(v, float) and math.isnan(v)):
-                    cache[(k, met)] = float(v)
-                    f.write(json.dumps({"id": q["id"], "metric": met, "key": k, "score": float(v), "judge": plan[met]}) + "\n")
-                    ok += 1
-        if ok < len(todo):
-            print(f"[ragas] {met}: {len(todo) - ok} samples failed (rate limit?). Scores so far are cached - rerun later to finish.")
+        if model in out_of_quota:
+            print(f"[ragas] {met}: skipped, {model} has no quota left today")
+            continue
+        w = _judge_family(model)["workers"] or workers
+        print(f"[ragas] {met}: {len(todo)} to score with {model} ({len(eligible(met)) - len(todo)} done)")
+        llm = _judge_llm(model)
+        failed = 0
+        for i in range(0, len(todo), batch):
+            msg = judge_quota(model)
+            if msg:
+                out_of_quota[model] = msg
+                print(f"[ragas] {met}: stopping - {model} daily quota used up. Groq says: {msg[:220]}")
+                break
+            part = todo[i:i + batch]
+            res = evaluate(EvaluationDataset.from_list([s for _, s, _ in part]), metrics=[_metric(met)], llm=llm,
+                           embeddings=emb, run_config=RunConfig(max_workers=w, timeout=240, max_retries=6, max_wait=60),
+                           show_progress=False, raise_exceptions=False)
+            df = res.to_pandas()
+            col = [c for c in df.columns if c not in ("user_input", "response", "retrieved_contexts", "reference")][0]
+            ok = 0
+            with cache_path.open("a") as f:
+                for (q, _, k), v in zip(part, list(df[col])):
+                    if v is not None and not (isinstance(v, float) and math.isnan(v)):
+                        cache[(k, met)] = float(v)
+                        f.write(json.dumps({"id": q["id"], "metric": met, "key": k, "score": float(v), "judge": model}) + "\n")
+                        ok += 1
+            failed += len(part) - ok
+            left = len([t for t in eligible(met) if (t[2], met) not in cache])
+            print(f"[ragas] {met}: {len(eligible(met)) - left}/{len(eligible(met))} done"
+                  + (f" ({len(part) - ok} failed in this batch)" if ok < len(part) else ""))
+        if failed:
+            print(f"[ragas] {met}: {failed} samples failed - rerun the same command to retry them.")
 
     per_q, by_cat = [], defaultdict(lambda: defaultdict(list))
     overall = defaultdict(list)
-    for q, _, k in samples:
-        row = {"id": q["id"], "category": q["category"]}
+    for q, _, k, abst in samples:
+        row = {"id": q["id"], "category": q["category"], "abstained": abst}
         for met in metrics:
-            v = cache.get((k, met))
+            v = None if (abst and met in ANSWERED_ONLY) else cache.get((k, met))
             row[met] = v
             if v is not None:
                 overall[met].append(v)
@@ -219,7 +303,10 @@ def run_ragas(rows: list[dict], metrics: list[str], judges: list[str], workers: 
         per_q.append(row)
     summary = {
         "overall": {m: (statistics.mean(v) if v else None) for m, v in ((m, overall[m]) for m in metrics)},
-        "coverage": {m: f"{len(overall[m])}/{len(samples)}" for m in metrics},
+        "coverage": {m: f"{len(overall[m])}/{len(eligible(m))}" for m in metrics},
+        "complete": all(len(overall[m]) == len(eligible(m)) for m in metrics),
+        "out_of_quota": out_of_quota or None,
+        "note": "faithfulness and answer_relevancy are scored on answered (non-abstained) questions only",
         "by_category": {c: {m: statistics.mean(v) for m, v in d.items()} for c, d in by_cat.items()},
         "judges": plan, "judge_context_chars": ctx_chars,
     }
@@ -241,8 +328,9 @@ def main() -> int:
     ap.add_argument("--no-ragas", action="store_true")
     ap.add_argument("--metrics", default=os.getenv("EVAL_METRICS", ",".join(ALL_METRICS)))
     ap.add_argument("--judge-models", default=os.getenv("JUDGE_MODELS", os.getenv("JUDGE_MODEL", "openai/gpt-oss-120b,qwen/qwen3.8-27b")))
-    ap.add_argument("--judge-context-chars", type=int, default=int(os.getenv("JUDGE_CONTEXT_CHARS", "1000")))
+    ap.add_argument("--judge-context-chars", type=int, default=int(os.getenv("JUDGE_CONTEXT_CHARS", "2500")), help="trim each context for the judge (0 = no trim)")
     ap.add_argument("--workers", type=int, default=2, help="parallel judge calls (keep low on the free tier)")
+    ap.add_argument("--batch", type=int, default=8, help="judge samples per batch (scores are saved after each batch)")
     ap.add_argument("--delay", type=float, default=float(os.getenv("EVAL_DELAY", "0.5")), help="seconds between queries")
     ap.add_argument("--fresh", action="store_true", help="ignore saved answers and re-ask every question")
     ap.add_argument("--out", default=str(ROOT / "results" / "eval"))
@@ -305,7 +393,7 @@ def main() -> int:
     if not args.no_ragas and answerable:
         metrics = [m.strip() for m in args.metrics.split(",") if m.strip()]
         judges = [m.strip() for m in args.judge_models.split(",") if m.strip()]
-        scores, per_q = run_ragas(answerable, metrics, judges, args.workers, args.judge_context_chars, out / "ragas_cache.jsonl")
+        scores, per_q = run_ragas(answerable, metrics, judges, args.workers, args.judge_context_chars, out / "ragas_cache.jsonl", args.batch)
         summary["ragas"] = scores
         with open(out / "ragas_per_question.jsonl", "w") as f:
             for row in per_q:
