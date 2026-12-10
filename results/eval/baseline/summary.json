@@ -6,6 +6,7 @@
     "rerank": false,
     "threshold": null
   },
+  "retrieval_only": false,
   "n_questions": 50,
   "sampled": false,
   "n_errors": 0,
@@ -34,49 +35,54 @@
   },
   "ragas": {
     "overall": {
-      "faithfulness": 0.8431372549019608,
+      "faithfulness": 0.8360834590246355,
       "answer_relevancy": 0.9155637753531022,
-      "context_precision": 0.5145833332917709,
-      "context_recall": 0.8529411764705882,
+      "context_precision": 0.4574712643260057,
+      "context_recall": 0.7906204906204907,
       "answer_correctness": null
     },
     "coverage": {
-      "faithfulness": "17/31",
+      "faithfulness": "30/31",
       "answer_relevancy": "31/31",
-      "context_precision": "8/40",
-      "context_recall": "17/40",
+      "context_precision": "29/40",
+      "context_recall": "33/40",
       "answer_correctness": "0/40"
     },
     "complete": false,
     "out_of_quota": {
-      "openai/gpt-oss-20b": "Rate limit reached for model `openai/gpt-oss-20b` in organization `org_01jtndsty1fj4a2scr5eq8fewz` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 199922, Requested 91. Please try again in 5.616s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing"
+      "qwen/qwen3.8-27b": "every call in the last batch failed (usually the daily token limit)",
+      "openai/gpt-oss-120b": "every call in the last batch failed (usually the daily token limit)"
     },
     "note": "faithfulness and answer_relevancy are scored on answered (non-abstained) questions only",
     "by_category": {
       "simple": {
+        "faithfulness": 0.8525641025641025,
         "answer_relevancy": 0.9167089920875388,
-        "context_precision": 0.5145833332917709,
-        "context_recall": 0.8333333333333334,
-        "faithfulness": 0.8541666666666666
+        "context_precision": 0.4988888888442778,
+        "context_recall": 0.8333333333333334
       },
       "complex": {
-        "faithfulness": 0.7777777777777778,
+        "faithfulness": 0.8148148148148148,
         "answer_relevancy": 0.8854808905638183,
-        "context_recall": 1.0
+        "context_precision": 0.4083333332925,
+        "context_recall": 0.819047619047619
       },
       "cross": {
+        "faithfulness": 0.8070512820512821,
         "answer_relevancy": 0.9446061563396566,
-        "faithfulness": 0.875
+        "context_precision": 0.42499999996625,
+        "context_recall": 0.675
       },
       "exclusion": {
-        "answer_relevancy": 0.942765061898619
+        "answer_relevancy": 0.942765061898619,
+        "faithfulness": 0.9117647058823529
       }
     },
     "judges": {
-      "context_precision": "openai/gpt-oss-120b",
-      "faithfulness": "qwen/qwen3.8-27b",
-      "context_recall": "openai/gpt-oss-20b",
-      "answer_correctness": "openai/gpt-oss-20b",
+      "context_precision": "qwen/qwen3.8-27b",
+      "faithfulness": "openai/gpt-oss-120b",
+      "context_recall": "openai/gpt-oss-120b",
+      "answer_correctness": "openai/gpt-oss-120b",
       "answer_relevancy": "qwen/qwen3.8-27b"
     },
     "judge_context_chars": 2500
