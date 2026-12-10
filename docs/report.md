@@ -59,13 +59,22 @@ Source: [results/eval/baseline/summary.json](../results/eval/baseline/summary.js
 
 | Metric | Score | Scored samples | Judge |
 |---|---|---|---|
-| Faithfulness | 0.84 | 17 / 31 answered | qwen/qwen3.8-27b, gpt-oss-120b |
+| Faithfulness | 0.84 | 30 / 31 answered | gpt-oss-120b (some early samples qwen3.8-27b) |
 | Answer relevancy | 0.92 | 31 / 31 answered | qwen/qwen3.8-27b |
-| Context precision | 0.51 | 8 / 40 | gpt-oss-120b, qwen/qwen3.8-27b |
-| Context recall | 0.85 | 17 / 40 | gpt-oss-20b |
-| Answer correctness | n/a | 0 / 40 | not reached within the free-tier quota |
+| Context precision | 0.46 | 29 / 40 | qwen/qwen3.8-27b (some early samples gpt-oss-120b) |
+| Context recall | 0.79 | 33 / 40 | gpt-oss-120b, gpt-oss-20b |
+| Answer correctness | pending | 0 / 40 | not reached within the free-tier quota |
 
-Coverage is partial because each Groq model allows 200K tokens per rolling 24 h on the free tier. Scoring is cached per (question, metric) and resumes when quota is available, so the means above are over the samples scored so far. They are indicative, not final, especially context precision (n = 8).
+**By question category**
+
+| Category | Faithfulness | Answer relevancy | Context precision | Context recall |
+|---|---|---|---|---|
+| Simple (15) | 0.85 | 0.92 | 0.50 | 0.83 |
+| Complex / conditional (10) | 0.81 | 0.89 | 0.41 | 0.82 |
+| Cross-document (10) | 0.81 | 0.94 | 0.42 | 0.68 |
+| Exclusions (5) | 0.91 | 0.94 | - | - |
+
+Coverage is partial because each Groq model allows only 200K tokens per rolling 24 h on the free tier. Scoring is cached per (question, metric) and resumes when quota is available, so the means are over the samples scored so far (73–100 % coverage for the four reported metrics). Answer correctness is pending; rerunning `eval/run_eval.py --name baseline` fills it in from the cache without re-asking any question.
 
 **Retrieval (deterministic, all 40 answerable questions)**
 
@@ -83,8 +92,9 @@ Coverage is partial because each Groq model allows 200K tokens per rolling 24 h 
 
 **Findings**
 
-* **Answers are grounded and on-topic.** Faithfulness 0.84 and answer relevancy 0.92 mean that, when the system answers, most claims are supported by the retrieved policy text. Relevancy is high in every category (0.89–0.94).
-* **Retrieval finds the right document almost always (0.95), and the right page 75 % of the time.** But the right page is often not ranked first (MRR 0.44), and only about 1 in 5 retrieved chunks is from a reference page (page precision 0.22; Ragas context precision 0.51). Context recall is high (0.85): the needed information is usually somewhere in the top 5. This pattern is what reranking or a smaller k should improve (section 5.2).
+* **Answers are grounded and on-topic.** Faithfulness 0.84 and answer relevancy 0.92 mean that, when the system answers, most claims are supported by the retrieved policy text. Both stay high in every category (faithfulness 0.81–0.91, relevancy 0.89–0.94).
+* **Cross-document questions are the hardest for retrieval.** Context recall drops from 0.83 (simple) to 0.68 (cross-document): with k = 5, the chunks for one policy often crowd out the others.
+* **Retrieval finds the right document almost always (0.95), and the right page 75 % of the time.** But the right page is often not ranked first (MRR 0.44), and only about 1 in 5 retrieved chunks is from a reference page (page precision 0.22; Ragas context precision 0.46). Context recall is high (0.79): the needed information is usually somewhere in the top 5. This pattern is what reranking or a smaller k should improve (section 5.2).
 * **Abstention is safe but too cautious.** All unanswerable and irrelevant questions were refused (irrelevant ones by the similarity threshold, before any LLM call, which costs no tokens). But 9 of 40 answerable questions (22.5 %) were also refused, including several cross-document and exclusion questions. There the answer is spread over several policies and the LLM, told to answer only from context, returned `INSUFFICIENT_CONTEXT`. This is the main quality weakness. Remedies: a larger k for multi-policy questions, query decomposition per policy, or a softer prompt that allows partial answers.
 * **Latency is dominated by the LLM API.** Retrieval takes well under a second (see the load tests). The P95 of 17 s comes from Groq free-tier queueing and from our bounded retries on 429s.
 
