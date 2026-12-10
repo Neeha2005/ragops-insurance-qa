@@ -9,6 +9,5 @@
 | o20 | policies_c512_o20 | 5 | False | - | - | - | - | - | 0.22 | 0.70 | 0.44 | 0.00 | 1.00 | 0.00 | 0.04 | 0.05 | 0 | 0 |
 | k3 | policies_c512_o10 | 3 | False | - | - | - | - | - | 0.23 | 0.57 | 0.40 | 0.00 | 1.00 | 0.00 | 0.04 | 0.05 | 0 | 0 |
 | k10 | policies_c512_o10 | 10 | False | - | - | - | - | - | 0.16 | 0.75 | 0.44 | 0.00 | 1.00 | 0.00 | 0.04 | 0.05 | 0 | 0 |
-| rerank | policies_c512_o10 | 5 | True | - | - | - | - | - | 0.00 | 0.00 | 0.00 | - | - | - | 0.00 | 0.00 | 0 | 0 |
 
 Retrieval-only sweep (no LLM): all 40 answerable questions per config. Abstention = top similarity below the gateway threshold. Latency = retrieval (+ rerank) only. Ragas scores are from the baseline run (results/eval/baseline).

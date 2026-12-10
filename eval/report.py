@@ -17,6 +17,9 @@ ORDER = ["baseline", "c256", "c1024", "o0", "o20", "k3", "k10", "rerank"]
 rows = []
 for d in sorted(EV.glob("*/summary.json"), key=lambda p: ORDER.index(p.parent.name) if p.parent.name in ORDER else 99):
     s = json.loads(d.read_text())
+    if s.get("n_errors") and s["n_errors"] >= s.get("n_questions", 0):
+        print(f"skipping {s['name']}: every query failed")
+        continue
     rg = s.get("ragas", {}).get("overall", {})
     rows.append({
         "name": s["name"], "collection": s["config"]["collection"], "k": s["config"]["top_k"], "rerank": s["config"]["rerank"],

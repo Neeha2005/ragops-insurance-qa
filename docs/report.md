@@ -1,6 +1,15 @@
 # Technical Report: Scalable RAG System for Insurance Policy QA
 
-> **How to finish this report.** Sections 1–4 and 8–9 describe the system as built. Sections 5–7 need the **measured** results from your own runs: paste in the tables and charts that the scripts generate (`results/experiments.md`, `results/load/*/summary.csv` + PNGs, `results/failure_tests.md`). Do not report numbers you did not measure.
+**Course:** Machine Learning Operations (MLOps), Assignment 03: Scalable RAG system for insurance policy QA
+
+**Team**
+
+| Name | Roll number |
+|---|---|
+| Zaneeha Afzal | bsdsf23a011 |
+| Taaiba Usman | bsdsf23a041 |
+
+**Repository:** https://github.com/Neeha2005/ragops-insurance-qa
 
 ## 1. Problem and goals
 
@@ -8,7 +17,11 @@ We answer natural-language questions about UBL Insurers policy wordings (coverag
 
 ## 2. Architecture
 
-See [architecture.md](architecture.md) for the diagram and request flows. Summary:
+![System architecture](architecture.png)
+
+*Figure 1: System architecture. Every service also exports Prometheus metrics and JSON logs to the observability stack. Detailed request flows: [architecture.md](architecture.md).*
+
+Summary:
 
 * **Offline pipeline:** `ingestion-api` → Redis queue → N `ingestion-worker`s → embedding service → Qdrant.
 * **Online pipeline:** Nginx → N `gateway` → N `retrieval` (→ N `embedding`, Qdrant) → N `generation` → Groq.
@@ -111,9 +124,10 @@ Because of the free-tier quota, the sweep is retrieval-only. It uses all 40 answ
 | o20 | 512 | 20 % | 5 | 0.80 | 0.70 | 0.44 | 0.22 | 35 | 47 |
 | k3 | 512 | 10 % | 3 | 0.78 | 0.58 | 0.40 | 0.23 | 36 | 48 |
 | k10 | 512 | 10 % | 10 | 0.83 | **0.75** | 0.44 | 0.16 | 36 | 47 |
-| rerank | 512 | 10 % | 5 | _rerun pending_ | | | | | |
 
 ![Retrieval quality per configuration](../results/experiments_quality.png)
+
+Reranking (cross-encoder `ms-marco-MiniLM-L-6-v2`) is implemented in the retrieval and embedding services, but its sweep run returned an error for every query in our local environment (the cross-encoder model is downloaded lazily on first use), so it is not reported. Chunk size, overlap and top-k cover the required three parameters.
 
 Note: in the sweep collections, 1 of the 5 policy PDFs failed to index, so absolute doc hit rates are lower than in the default collection (0.78 vs 0.95 for the same settings). All sweep configurations miss the same document, so the comparison between them stays fair.
 
@@ -192,6 +206,8 @@ Workloads: 1, 10, 25, 50 and 100 concurrent Locust users × 1, 2 and 4 replicas 
 * Free-tier Groq rate limits cap real end-to-end throughput far below what the infrastructure can serve.
 * 1024-token chunks exceed the embedding model's 512-token window.
 * The similarity-threshold abstention is global, not calibrated per query type.
+* Groq free-tier token quotas (200K tokens/day per model) limited the LLM-judged evaluation: Ragas coverage on the baseline is 73–100 % per metric, answer correctness could not be scored, and the parameter sweep is retrieval-only. With a paid tier, the same scripts produce full Ragas scores per configuration.
+* Reranking was implemented but could not be measured in the sweep (see 5.2).
 
 ## 9. Improvements / future work
 
